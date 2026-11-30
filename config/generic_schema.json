@@ -1,0 +1,166 @@
+
+{
+  "schema_version": "1.0",
+  "overview": {
+    "sheet": "Overview",
+    "start_row": 7,
+    "sheet_column": "A",
+    "reported_column": "B",
+    "targets": [
+      "Expenses",
+      "Schedule Changes",
+      "Requests"
+    ]
+  },
+  "sheets": {
+    "Expenses": {
+      "start_row": 7,
+      "last_column": "G",
+      "unique_key": "A",
+      "fields": {
+        "A": {
+          "label": "Record ID",
+          "type": "text",
+          "required": true
+        },
+        "B": {
+          "label": "Person",
+          "type": "text",
+          "required": true
+        },
+        "C": {
+          "label": "Category",
+          "type": "text",
+          "required": true
+        },
+        "D": {
+          "label": "Amount",
+          "type": "number",
+          "required": true,
+          "positive": true
+        },
+        "E": {
+          "label": "Expense Date",
+          "type": "date",
+          "required": true
+        },
+        "F": {
+          "label": "Status",
+          "type": "text",
+          "required": true,
+          "allowed": ["Submitted", "Pending"]
+        }
+      }
+    },
+    "Schedule Changes": {
+      "start_row": 7,
+      "last_column": "G",
+      "unique_key": "A",
+      "fields": {
+        "A": {
+          "label": "Change ID",
+          "type": "text",
+          "required": true
+        },
+        "B": {
+          "label": "Person",
+          "type": "text",
+          "required": true
+        },
+        "C": {
+          "label": "Current Date",
+          "type": "date",
+          "required": true
+        },
+        "D": {
+          "label": "Requested Date",
+          "type": "date"
+        },
+        "E": {
+          "label": "Change Type",
+          "type": "text",
+          "required": true,
+          "allowed": ["Reschedule", "Cancel"]
+        },
+        "F": {
+          "label": "Status",
+          "type": "text",
+          "required": true,
+          "allowed": ["Submitted", "Pending"]
+        }
+      },
+      "conditional_rules": [
+        {
+          "when_column": "E",
+          "equals": "Reschedule",
+          "required_columns": ["D"]
+        },
+        {
+          "when_column": "E",
+          "equals": "Cancel",
+          "empty_columns": ["D"]
+        }
+      ]
+    },
+    "Requests": {
+      "start_row": 7,
+      "last_column": "H",
+      "unique_key": "A",
+      "fields": {
+        "A": {
+          "label": "Request ID",
+          "type": "text",
+          "required": true
+        },
+        "B": {
+          "label": "Person",
+          "type": "text",
+          "required": true
+        },
+        "C": {
+          "label": "Request Type",
+          "type": "text",
+          "required": true
+        },
+        "D": {
+          "label": "Priority",
+          "type": "text",
+          "required": true,
+          "allowed": ["Low", "Medium", "High"]
+        },
+        "E": {
+          "label": "Submitted On",
+          "type": "date",
+          "required": true
+        },
+        "F": {
+          "label": "Due Date",
+          "type": "date",
+          "required": true
+        },
+        "G": {
+          "label": "Status",
+          "type": "text",
+          "required": true,
+          "allowed": ["Submitted", "Pending"]
+        }
+      },
+      "date_order_rules": [
+        {
+          "earlier_column": "E",
+          "later_column": "F"
+        }
+      ]
+     
+    }
+  },
+  "ai_matching": {
+    "Expenses": {
+      "person_column": "B",
+      "field_columns": {
+        "amount": "D",
+        "date": "E"
+      }
+    }
+  }
+}

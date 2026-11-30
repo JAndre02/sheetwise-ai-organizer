@@ -1,0 +1,27 @@
+
+{
+  "proposals": [
+    {
+      "source_ref": "'Notes'!C7",
+      "category": "Expenses",
+      "person": "Jordan",
+      "amount": 75,
+      "date": "2026-11-21",
+      "evidence_quote": "Jordan's $75 supplies expense was on November 21, 2026.",
+      "suggested_action": "fill_missing",
+      "missing_information": [
+        "Record ID"
+      ]
+    },
+    {
+      "source_ref": "'Notes'!C8",
+      "category": "Expenses",
+      "person": "Taylor",
+      "amount": 90,
+      "date": null,
+      "evidence_quote": "Taylor's supplies expense should be $90",
+      "suggested_action": "fill_missing",
+      "missing_information": []
+    }
+  ]
+}

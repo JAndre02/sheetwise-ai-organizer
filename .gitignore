@@ -1,0 +1,26 @@
+# Local secrets and configuration
+.env
+.env.*
+!.env.example
+
+# Never commit uploaded/private spreadsheets, extracted copies, or generated reports
+uploads/
+private/
+results/
+output/
+*.log
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Safety default: never accidentally stage other workbooks
+*.xlsx
+*.xlsm
+!samples/sheetwise_messy_sample.xlsx
