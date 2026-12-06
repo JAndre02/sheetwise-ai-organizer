@@ -230,6 +230,35 @@ The prototype incorporates the following safeguards:
 - **Post-export validation:** The generated workbook is checked again for remaining issues.
 - **Formula preservation:** Formula expressions are preserved, and Excel recalculation is requested when the output is opened.
 
+## Offline workbook compatibility diagnostics
+
+Open **Workbook Preflight** in Streamlit to inspect a workbook before deterministic validation. The panel shows extraction, worksheet and formula counts, comments, schema structure, candidate rule coverage, embedded objects, and structural export restrictions. The existing 20 MB upload limit applies. Streamlit keeps the current inspection in the browser session's server-side state and clears previous approvals and the export snapshot when the workbook changes.
+
+On recognized layouts with applicable checks, deterministic findings remain separate from preflight. The bundled workbook is structurally compatible and still produces 21 findings. Partial, unsupported, indeterminate, and zero-coverage workbooks stay in inspection mode. A workbook with only sheet protection can still receive deterministic validation. Complex package features that could require loading embedded contents stay in preflight. A structural export restriction blocks correction approval and corrected downloads.
+
+From the repository root, run the structural diagnostic on a local `.xlsx` file. The default schema is `config/generic_schema.json`. Pass `--schema` for a different local schema, or omit `--output` to print the JSON.
+
+```powershell
+$run = [guid]::NewGuid().ToString('N')
+python scripts/inspect_workbook_compatibility.py --workbook 'C:\path\to\Workbook1.xlsx' --output "results/compatibility-$run/workbook-1.json"
+python scripts/inspect_workbook_compatibility.py --workbook 'C:\path\to\Workbook2.xlsx' --output "results/compatibility-$run/workbook-2.json"
+```
+
+Use a new report path for each run. The tool checks for aliases to its inputs and creates the report exclusively. It hashes the source before and after inspection. Worksheet indices are one-based, and the JSON contains aggregate structure and rule coverage without workbook names, cell values, formula expressions, comment text, or input paths.
+
+| Schema state | Meaning |
+| --- | --- |
+| `COMPATIBLE` | The expected headers match at their configured positions for every data sheet and the configured overview, if present. |
+| `PARTIALLY_COMPATIBLE` | At least one data layout matches fully or has multiple matching headers, with required structural coverage missing elsewhere. |
+| `UNSUPPORTED` | The configured data sheets are absent or have unrelated headers, with no recognized data layout. |
+| `INDETERMINATE` | The inspection or schema was unusable, or the available header evidence was insufficient. |
+
+Custom schemas can specify a `layout` with `header_row` and a `headers` map from column letters to expected label text. Matching ignores case and normalizes spaces. Matching worksheet names is only a preliminary count. Invalid values, missing required values, and duplicate records remain the responsibility of deterministic validation. A recognized layout can have zero candidate checks, such as a workbook containing only matching headers. Candidate coverage estimates where checks could apply on fully matched layouts. A zero count cannot establish data quality. Export assessment separately reports detected restrictions, no known structural restriction, or an indeterminate result. Controlled export still requires validation, review, and eligibility checks.
+
+Observed dimensions use stored cell coordinates and merged ranges. Cache counts reflect stored formula values. Empty cache elements may represent missing results or empty strings. The tool identifies standard DrawingML picture placements through relationships and counts stored image entries separately. Image inventory groups placements by anonymous worksheet index and reports available one-based cell coordinates or absolute positions in English Metric Units (EMU). Image payloads are unopened. Legacy drawings, grouped shapes, shape fills, unresolved references, and some in-cell images can make placement counts incomplete.
+
+Inspection is bounded to 64 MB on disk, 256 MB of declared expanded ZIP size, 16 MB per inspected XML part, 4,096 package entries, 128 sheets, and 500,000 cell records. Rule coverage has a separate workload limit and can be unavailable even when the layout is recognized. The image report lists up to 10,000 placements and marks any truncated inventory incomplete. A size or inspection failure produces a sanitized diagnostic when possible. Files too large to hash have unverified integrity.
+
 ## Limitations and future improvements
 
 The demo assumes a configured workbook layout and uses selected text notes. Complex drawings, images, embedded objects, macros, external links, and certain advanced Excel features are outside the supported export scope.

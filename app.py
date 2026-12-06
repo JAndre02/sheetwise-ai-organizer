@@ -16,14 +16,16 @@ from sheetwise.record_matching import (
     match_proposals,
 )
 from sheetwise.proposal_loading import load_proposals
-from sheetwise.validation import (
-    load_schema,
-    validate_workbook,
-)
+from sheetwise.validation import validate_workbook
 from sheetwise.excel_writer import (
     ExportError,
     export_approved_changes,
     revalidate_export,
+)
+from sheetwise.workbook_compatibility import (
+    MAX_CELLS,
+    MAX_SCHEMA_BYTES,
+    inspect_workbook_compatibility_bytes,
 )
 
 
@@ -34,6 +36,7 @@ SCHEMA = ROOT / "config" / "generic_schema.json"
 OFFLINE_AI = ROOT / "samples" / "ai_demo_response.json"
 SAVED_RESPONSE = ROOT / "results" / "ai_proposals.json"
 SNAPSHOT_KEY = "phase5_export_snapshot"
+PREFLIGHT_KEY = "workbook_preflight"
 WORKBOOK_LIMIT_MB = 20
 
 MATCH_LABELS = {
@@ -54,6 +57,14 @@ DECISION_LABELS = {
     "APPROVE": "Approve",
     "REJECT": "Reject",
     "CLARIFY": "Request clarification",
+}
+EXPORT_RESTRICTION_LABELS = {
+    "EXPORT_FILE_SIZE_LIMIT": "File size exceeds export limits.",
+    "EXPORT_PACKAGE_SIZE_LIMIT": "Expanded package exceeds export limits.",
+    "WORKBOOK_LAYOUT_OUTSIDE_EXPORT_SUPPORT": "Package layout is outside export support.",
+    "UNSUPPORTED_PACKAGE_FEATURES": "Package contains features outside export support.",
+    "EXPORT_WORKSHEET_AREA_LIMIT": "A worksheet exceeds the supported inspection area.",
+    "PROTECTED_DESTINATION_WORKSHEET": "A worksheet is protected.",
 }
 
 
@@ -142,6 +153,129 @@ def get_stable_export_snapshot(
 
 def _scope_id(*inputs):
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _clear_workbook_review():
+    st.session_state.pop(SNAPSHOT_KEY, None)
+    for key in list(st.session_state):
+        if key.startswith(("confirm_", "decision_")):
+            del st.session_state[key]
+
+
+def _get_preflight(original_bytes, schema_content, filename, is_upload):
+    inputs = (original_bytes, schema_content, filename, is_upload)
+    cached = st.session_state.get(PREFLIGHT_KEY)
+    if cached is None or cached["inputs"] != inputs:
+        _clear_workbook_review()
+        cached = {"inputs": inputs, "report": inspect_workbook_compatibility_bytes(original_bytes, schema_content)}
+        st.session_state[PREFLIGHT_KEY] = cached
+    return cached
+
+
+def _anchor_label(position):
+    if position is None:
+        return "Unavailable"
+    return f"Row {position['row']}, column {position['column']}"
+
+
+def render_preflight(report):
+    with st.expander("Workbook Preflight", expanded=True):
+        workbook = report["workbook"]
+        schema = report["schema_compatibility"]
+        export = report["export_compatibility"]
+        extraction_col, schema_col, export_col = st.columns(3)
+        extraction_col.metric("Extraction", workbook["extraction_status"].title())
+        schema_col.metric("Schema structure", schema["state"].replace("_", " ").title())
+        export_labels = {
+            "NO_KNOWN_STRUCTURAL_RESTRICTION": "No known restriction",
+            "RESTRICTIONS_DETECTED": "Restricted",
+            "INDETERMINATE": "Indeterminate",
+        }
+        export_col.metric("Structural export assessment", export_labels[export["state"]])
+        for restriction in export["restrictions"]:
+            st.write(EXPORT_RESTRICTION_LABELS[restriction])
+        if export.get("merged_destinations_restricted"):
+            st.caption("The exporter checks merged-cell destinations individually.")
+        if workbook["extraction_status"] == "FAILED":
+            st.warning(f"Preflight could not inspect the workbook ({workbook['failure_code']}).")
+            return
+
+        sheets = report["worksheets"]
+        formulas = sheets["formula_cache"]
+        objects = report["embedded_objects"]
+        sheet_col, formula_col, object_col = st.columns(3)
+        sheet_col.write(f"**Worksheets** · {sheets['worksheet_count']}")
+        sheet_col.write(f"{sheets['visible_count']} visible · {sheets['hidden_count']} hidden · "
+                        f"{sheets['very_hidden_count']} very hidden")
+        sheet_col.write(f"**Populated cells** · {sheets['populated_cell_count']}")
+        sheet_col.write(f"**Merged ranges** · {sheets['merged_range_count']}")
+
+        formula_col.write(f"**Formulas** · {sheets['formula_count']}")
+        formula_col.write(f"**Cached formula errors** · {formulas['cached_errors']}")
+        formula_col.write(f"**Missing cached results** · {formulas['without_cached_result']}")
+        formula_col.write(f"**Traditional comments** · {sheets['traditional_comment_count']}")
+        formula_col.write("**Threaded comments** · " + ("Detected" if objects["threaded_comments_present"] else "Undetected"))
+
+        object_col.write(f"**Stored image files** · {objects['stored_image_media_entries']}")
+        object_col.write(f"**Identifiable image placements** · {objects['identifiable_embedded_image_placements']}")
+        object_col.write(f"**Worksheets with identifiable placements** · {len(objects['image_placements_by_worksheet'])}")
+        incomplete = objects["image_placement_inspection"] == "INCOMPLETE"
+        object_col.write("**Image inspection** · " + ("Incomplete" if incomplete else "Standard drawing anchors checked"))
+        feature_labels = (
+            ("drawings_present", "Drawings"), ("charts_present", "Charts"),
+            ("external_links_present", "External links"), ("embedded_objects_present", "Embedded objects"),
+            ("macros_present", "Macros"),
+        )
+        features = [label for key, label in feature_labels if objects[key]]
+        features.extend(feature.replace("_", " ").capitalize() for feature in objects["other_unsupported_features"])
+        if features:
+            st.write("**Detected package features** · " + ", ".join(features))
+        placements = []
+        for worksheet in objects["image_placements_by_worksheet"]:
+            for anchor in worksheet["placements"]:
+                start = _anchor_label(anchor.get("from_cell"))
+                if position := anchor.get("position_emu"):
+                    start = f"X {position['x']}, Y {position['y']} EMU"
+                placements.append({
+                    "Worksheet index": worksheet["worksheet_index"],
+                    "Anchor": anchor["anchor_type"].replace("_", " ").capitalize(),
+                    "Start or position": start,
+                    "End": _anchor_label(anchor.get("to_cell")) if anchor["anchor_type"] == "two_cell" else "—",
+                })
+        if placements:
+            st.dataframe(placements, hide_index=True, width="stretch")
+        if "configured_worksheet_count" in schema:
+            st.write(f"**Configured worksheets found** · {schema['configured_worksheets_found']} "
+                     f"of {schema['configured_worksheet_count']} by name · "
+                     f"{schema['recognized_data_worksheets']} data layouts recognized")
+        if coverage := schema.get("applicable_rule_coverage"):
+            st.caption(f"Candidate validation checks on recognized layouts · {coverage['total_candidate_checks']}")
+        elif schema.get("rule_coverage_limitation"):
+            st.caption("Candidate rule coverage exceeded the inspection limit.")
+        st.caption("Formula results come from the saved cache, where empty values can be ambiguous. "
+                   "Image inspection uses metadata only. Legacy drawings, shape fills, and some in-cell images "
+                   "can leave the inventory incomplete.")
+
+
+def _validation_block(report):
+    schema = report["schema_compatibility"]
+    if schema["state"] != "COMPATIBLE":
+        return ("Inspection only. The configured validation rules cannot establish data quality "
+                "for this workbook's layout. Correction approval and export are unavailable.")
+    coverage = schema.get("applicable_rule_coverage")
+    if not coverage:
+        return "Inspection only. Candidate rule coverage is unavailable, so data quality cannot be assessed."
+    if not coverage["total_candidate_checks"]:
+        return "Inspection only. No applicable validation checks were identified, so data quality cannot be assessed."
+    export = report["export_compatibility"]
+    if export["state"] == "INDETERMINATE" or set(export["restrictions"]) - {"PROTECTED_DESTINATION_WORKSHEET"}:
+        return "Inspection only. Detected package features or limits prevent safe deterministic processing."
+    # The normal extractor visits the dense grid. Bound its combined area across sheets.
+    area = sum(sheet["observed_dimensions"]["max_row"] * sheet["observed_dimensions"]["max_column"]
+               for sheet in report["worksheets"]["details"])
+    if area > MAX_CELLS:
+        return "Inspection only. The combined worksheet area exceeds the deterministic processing limit."
+    return None
 
 
 def _finding_table(findings):
@@ -403,7 +537,8 @@ def main():
         st.caption("Leave the workbook upload empty to use the fictional sample.")
 
     if uploaded is not None and uploaded.size > WORKBOOK_LIMIT_MB * 1_000_000:
-        st.session_state.pop(SNAPSHOT_KEY, None)
+        st.session_state.pop(PREFLIGHT_KEY, None)
+        _clear_workbook_review()
         st.error(f"The workbook exceeds the {WORKBOOK_LIMIT_MB} MB limit.")
         st.stop()
 
@@ -414,13 +549,43 @@ def main():
         else:
             original_bytes = uploaded.getvalue()
             filename = Path(uploaded.name).name
-        extraction = extract_workbook_bytes(original_bytes, filename=filename)
-        schema = load_schema(SCHEMA)
-        validation = validate_workbook(extraction, schema).to_dict()
-    except Exception:
-        st.session_state.pop(SNAPSHOT_KEY, None)
-        st.error("The workbook could not be analyzed. Check that the Excel file opens and the schema is available.")
+    except (OSError, ValueError):
+        st.session_state.pop(PREFLIGHT_KEY, None)
+        _clear_workbook_review()
+        st.error("The workbook could not be read.")
         st.stop()
+
+    try:
+        with SCHEMA.open("rb") as stream:
+            schema_content = stream.read(MAX_SCHEMA_BYTES + 1)
+    except OSError:
+        schema_content = None
+    cached = _get_preflight(original_bytes, schema_content, filename, uploaded is not None)
+    preflight = cached["report"]
+    render_preflight(preflight)
+    block = _validation_block(preflight)
+    if block:
+        _clear_workbook_review()
+        st.warning(block)
+        return
+
+    if "validation" not in cached:
+        try:
+            schema = json.loads(schema_content)
+            extraction = extract_workbook_bytes(original_bytes, filename=filename)
+            validation = validate_workbook(extraction, schema).to_dict()
+        except Exception:
+            _clear_workbook_review()
+            st.error("Deterministic processing could not complete. The preflight results are still available.")
+            return
+        cached.update(extraction=extraction, schema=schema, validation=validation)
+    extraction, schema, validation = cached["extraction"], cached["schema"], cached["validation"]
+    if preflight["export_compatibility"]["state"] != "NO_KNOWN_STRUCTURAL_RESTRICTION":
+        _clear_workbook_review()
+        st.warning("Deterministic findings are available for review. Structural restrictions block correction approval and export.")
+        st.subheader("Deterministic Validation")
+        render_validation(validation, _scope_id(extraction.sha256, schema))
+        return
 
     selection = load_proposals(
         extraction,

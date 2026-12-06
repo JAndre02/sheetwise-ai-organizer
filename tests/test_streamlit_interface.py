@@ -4,12 +4,15 @@ from io import BytesIO
 import json
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.drawing.image import Image
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from sheetwise.proposal_loading import DETERMINISTIC_ONLY, OFFLINE_FIXTURE, SAVED_RESPONSE, UPLOADED_JSON
-from test_streamlit_snapshot import isolated_app  # noqa: F401
+from test_streamlit_snapshot import EXPORT_DOWNLOADS, SNAPSHOT, isolated_app  # noqa: F401
+from test_workbook_compatibility import PNG_PIXEL
 
 
 def _metrics(app):
@@ -61,6 +64,11 @@ def test_overview_tabs_and_workbook_metadata(isolated_app):
     assert [metrics[label] for label in (
         "Worksheets", "Deterministic findings", "Valid AI proposals", "Extraction warnings"
     )] == ["5", "21", "2", "0"]
+    assert app.expander[0].label == "Workbook Preflight"
+    assert metrics["Extraction"] == "Success"
+    assert metrics["Schema structure"] == "Compatible"
+    assert metrics["Structural export assessment"] == "No known restriction"
+    assert any("**Formulas** · 6" == item.value for item in app.expander[0].markdown)
 
 
 def test_workbook_upload_displays_and_enforces_the_twenty_mb_limit(isolated_app, monkeypatch):
@@ -201,11 +209,12 @@ def test_findings_filters_compose_and_preserve_review_and_export(isolated_app, r
 
 
 def test_no_findings_displays_zero_totals_without_filters(isolated_app, monkeypatch):
-    book = Workbook()
-    book.active.title = "Overview"
-    for title in ("Expenses", "Schedule Changes", "Requests", "Notes"):
-        book.create_sheet(title)
-    workbook = _upload("empty-fictional.xlsx", _workbook_bytes(book))
+    book = load_workbook(isolated_app.parent / "samples/sheetwise_messy_sample.xlsx")
+    for sheet in book:
+        sheet.delete_rows(7, sheet.max_row)
+    book["Expenses"].append(["FIC-1", "Fictional Person", "Travel", 4, "2026-11-30", "Submitted"])
+    book["Overview"].append(["Expenses", 1])
+    workbook = _upload("clean-fictional.xlsx", _workbook_bytes(book))
     monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: (
         workbook if key == "workbook_upload" else None
     ))
@@ -217,6 +226,115 @@ def test_no_findings_displays_zero_totals_without_filters(isolated_app, monkeypa
     assert [metrics[label] for label in ("Deterministic findings", "Errors", "Warnings", "Informational")] == ["0"] * 4
     assert not app.multiselect
     assert any(item.value == "The configured rules reported no findings." for item in app.info)
+
+
+@pytest.mark.parametrize("scenario, status, message", [
+    ("empty", "Indeterminate", "cannot establish data quality"),
+    ("unrelated", "Unsupported", "cannot establish data quality"),
+    ("partial", "Partially Compatible", "cannot establish data quality"),
+    ("headers_only", "Compatible", "No applicable validation checks"),
+    ("malformed", "Indeterminate", "cannot establish data quality"),
+])
+def test_read_only_preflight_never_reports_zero_findings_for_unvalidated_uploads(
+    isolated_app, monkeypatch, scenario, status, message,
+):
+    if scenario == "empty":
+        book = Workbook()
+        book.active.title = "Expenses"
+    elif scenario == "unrelated":
+        book = Workbook()
+        book.active.title = "Expenses"
+        book.active["A6"] = "Fictional unrelated identifier"
+        book.active["B6"] = "Fictional unrelated field"
+    else:
+        book = load_workbook(isolated_app.parent / "samples/sheetwise_messy_sample.xlsx")
+        if scenario == "partial":
+            del book["Requests"]
+        else:
+            for sheet in book:
+                sheet.delete_rows(7, sheet.max_row)
+    data = _workbook_bytes(book)
+    if scenario == "malformed":
+        data = b"fictional invalid workbook"
+    workbook = _upload("fictional-upload.xlsx", data)
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: (
+        workbook if key == "workbook_upload" else None
+    ))
+
+    app = AppTest.from_file(str(isolated_app)).run()
+
+    assert not app.exception and not app.error
+    assert _metrics(app)["Schema structure"] == status
+    assert _metrics(app)["Extraction"] == ("Failed" if scenario == "malformed" else "Success")
+    assert any(message in warning.value for warning in app.warning)
+    assert {"Errors", "Deterministic findings"}.isdisjoint(_metrics(app))
+    assert not app.radio and not app.get("download_button")
+    assert not any("no findings" in item.value for item in app.info)
+    assert workbook.getvalue() == data
+
+
+@pytest.mark.parametrize("restricted", ["chart", "image", "protected"])
+def test_structural_export_restrictions_block_review_and_export(isolated_app, monkeypatch, restricted):
+    book = load_workbook(isolated_app.parent / "samples/sheetwise_messy_sample.xlsx")
+    if restricted == "chart":
+        chart = BarChart()
+        chart.add_data(Reference(book["Expenses"], min_col=4, min_row=7, max_row=9))
+        book["Expenses"].add_chart(chart, "J15")
+    elif restricted == "image":
+        book["Expenses"].add_image(Image(BytesIO(PNG_PIXEL)), "J15")
+    else:
+        book["Expenses"].protection.sheet = True
+
+    if restricted != "protected":
+        def must_not_extract(*args, **kwargs):
+            pytest.fail("The normal extractor must not open a workbook with complex drawing parts")
+
+        monkeypatch.setattr("sheetwise.excel_reader.extract_workbook_bytes", must_not_extract)
+    workbook = _upload("fictional-restricted.xlsx", _workbook_bytes(book))
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: (
+        workbook if key == "workbook_upload" else None
+    ))
+    app = AppTest.from_file(str(isolated_app)).run()
+
+    assert not app.exception and not app.error
+    assert _metrics(app)["Schema structure"] == "Compatible"
+    assert _metrics(app)["Structural export assessment"] == "Restricted"
+    assert not app.radio and not app.get("download_button")
+    assert SNAPSHOT not in app.session_state
+    if restricted == "protected":
+        assert any("Showing 21 of 21 findings" in item.value for item in app.caption)
+    else:
+        assert any("prevent safe deterministic processing" in item.value for item in app.warning)
+    if restricted == "image":
+        [position] = app.expander[0].dataframe[0].value.to_dict(orient="records")
+        assert position["Worksheet index"] == 2
+        assert position["Start or position"] == "Row 15, column 10"
+
+
+def test_switching_to_unsupported_upload_clears_approvals_and_downloads(isolated_app, monkeypatch):
+    uploads = {}
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: uploads.get(key))
+    app = AppTest.from_file(str(isolated_app)).run()
+    app.checkbox[0].set_value(True)
+    app.radio[0].set_value("APPROVE").run()
+    assert SNAPSHOT in app.session_state
+    assert EXPORT_DOWNLOADS <= {button.proto.label for button in app.get("download_button")}
+    approval_keys = {widget.key for widget in [*app.checkbox, *app.radio]}
+
+    uploads["workbook_upload"] = _upload("unrelated-fictional.xlsx", _workbook_bytes(Workbook()))
+    app.run()
+    assert not app.exception and not app.error
+    assert _metrics(app)["Schema structure"] == "Unsupported"
+    assert SNAPSHOT not in app.session_state
+    assert not any(key in app.session_state for key in approval_keys)
+    assert not app.radio and not app.get("download_button")
+
+    uploads.clear()
+    app.run()
+    assert not app.exception and not app.error
+    assert all(not widget.value for widget in app.checkbox)
+    assert all(widget.value == "PENDING" for widget in app.radio)
+    assert SNAPSHOT not in app.session_state
 
 
 def test_review_displays_evidence_record_and_eligibility(isolated_app, review_download):

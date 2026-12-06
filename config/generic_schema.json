@@ -6,6 +6,10 @@
     "start_row": 7,
     "sheet_column": "A",
     "reported_column": "B",
+    "layout": {
+      "header_row": 6,
+      "headers": {"A": "Worksheet", "B": "Reported rows"}
+    },
     "targets": [
       "Expenses",
       "Schedule Changes",
@@ -17,6 +21,10 @@
       "start_row": 7,
       "last_column": "G",
       "unique_key": "A",
+      "layout": {
+        "header_row": 6,
+        "headers": {"A": "Record ID", "B": "Person", "C": "Category", "D": "Amount (USD)", "E": "Expense Date", "F": "Status", "G": "Details"}
+      },
       "fields": {
         "A": {
           "label": "Record ID",
@@ -56,6 +64,10 @@
       "start_row": 7,
       "last_column": "G",
       "unique_key": "A",
+      "layout": {
+        "header_row": 6,
+        "headers": {"A": "Change ID", "B": "Person", "C": "Current Date", "D": "Requested Date", "E": "Change Type", "F": "Status", "G": "Details"}
+      },
       "fields": {
         "A": {
           "label": "Change ID",
@@ -106,6 +118,10 @@
       "start_row": 7,
       "last_column": "H",
       "unique_key": "A",
+      "layout": {
+        "header_row": 6,
+        "headers": {"A": "Request ID", "B": "Person", "C": "Request Type", "D": "Priority", "E": "Submitted On", "F": "Due Date", "G": "Status", "H": "Description"}
+      },
       "fields": {
         "A": {
           "label": "Request ID",
@@ -151,7 +167,6 @@
           "later_column": "F"
         }
       ]
-     
     }
   },
   "ai_matching": {
