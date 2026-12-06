@@ -1,10 +1,10 @@
 # SheetWise AI Organizer
 
-**An AI-assisted Excel validation and organization prototype built with Python, Gemini, and Streamlit.**
+**An academic software engineering prototype for AI-assisted Excel validation and review.**
 
 SheetWise analyzes a deliberately messy Excel workbook, detects rule-based data issues, interprets selected free-form notes, matches proposed information to existing records, and lets a reviewer approve safe corrections. Approved changes are written to **a new workbook**, with an audit report and a second validation pass.
 
-> **Academic checkpoint / proof of concept.** This repository uses entirely fictional sample data and a workbook designed from scratch. It is not a general-purpose spreadsheet repair service or a production-ready data processing system.
+The bundled workbook and proposal fixture were created for the academic demonstration using fictional data. The default workflow runs offline.
 
 ## What the prototype demonstrates
 
@@ -18,7 +18,7 @@ Workbook reader + source references
 Deterministic validation
         |
         v
-Gemini interpretation of selected notes
+Evidence-checked proposals from a local JSON response
         |
         v
 Deterministic record matching
@@ -30,7 +30,7 @@ Human review in Streamlit
 Corrected .xlsx + Audit JSON + Revalidation
 ```
 
-**Gemini suggests; Python validates and matches; a person approves.** The model never edits the workbook directly.
+Gemini can interpret selected notes. Python validates the workbook independently, checks proposal evidence, and matches records. A reviewer approves eligible corrections before Python exports a corrected copy.
 
 ## Development phases
 
@@ -42,8 +42,13 @@ Corrected .xlsx + Audit JSON + Revalidation
 | **4 — Record matching and review** | `record_matching.py`, `app.py` | Matches AI proposals to existing rows, identifies cell-level changes, and requires human confirmation when identity matches are tentative. |
 | **5 — Controlled Excel export** | `excel_writer.py`, `export_review.py` | Writes only approved corrections to a separate workbook, generates audit information, and reruns validation. |
 | **5.1 — Stabilization** | Export snapshot and formula recalculation safeguards | Links the Excel download and audit through the same SHA-256 hash and requests Excel formula recalculation. |
+| **6.0 — Baseline audit** | Reference commit `276bcec` | Recorded the existing architecture, tests, and offline demo results. |
+| **6.1 — End-to-end integration** | `tests/test_end_to_end.py` | Reproduces the bundled demo from extraction through export and revalidation. |
+| **6.2 — Core reliability** | `review_report.py`, `cell_updates.py`, `output_paths.py`, snapshot tests | Revalidates review claims, guards CLI paths, and checks snapshot invalidation. |
+| **6.3 — Interface and AI fallback** | `app.py`, `proposal_loading.py` | Reports proposal sources and rejected files, filters findings, and explains review and export results. |
+| **6.4 — Academic release verification** | Clean-install, browser, and test verification | Verified the offline demo and downloaded workbook/audit pair, aligned workbook upload guidance with the 20 MB inspection limit, and documented release limitations. |
 
-## Example checkpoint results
+## Verified demonstration results
 
 The bundled fictional demonstration yielded:
 
@@ -54,11 +59,12 @@ The bundled fictional demonstration yielded:
 | AI proposals examined | 2 |
 | Human-approved cell updates | 2 |
 | Findings remaining after export | 19 |
+| Resolved findings | 2 |
 | New findings after export | 0 |
 
-The two approved examples populate a missing expense date and a missing expense amount. Other issues, such as an unresolved record ID, **remain flagged**.
+The browser export filled `Expenses!E8` with the native Excel date `2026-11-21` and `Expenses!D9` with numeric `90`. The existing `75` in `D8` stayed in place, and `A8` remained blank and flagged. The source workbook was byte-for-byte unchanged, and the downloaded workbook SHA-256 matched its audit.
 
-These results describe one synthetic demonstration, not overall model accuracy. The final local stabilization check confirmed that the exported workbook's SHA-256 matched the hash recorded in the audit report.
+These results apply to the bundled fictional dataset. The automated test also checks the other cell values, worksheet names, formulas, supported worksheet structures, and recalculation flags. Desktop Excel 16.0 recalculated all six Overview formulas in a read-only check. The source and downloaded workbook hashes stayed unchanged during that check.
 
 ## Repository structure
 
@@ -77,8 +83,12 @@ sheetwise-ai-organizer/
 │   ├── excel_reader.py
 │   ├── validation.py
 │   ├── ai_classifier.py
+│   ├── proposal_loading.py
 │   ├── record_matching.py
+│   ├── cell_updates.py
+│   ├── review_report.py
 │   ├── excel_writer.py
+│   ├── output_paths.py
 │   └── __main__.py
 ├── tests/
 ├── pyproject.toml
@@ -91,9 +101,9 @@ The `results/` directory is used locally for generated reports, cached AI respon
 
 ## Requirements and installation
 
-- Python 3.10 or later.
-- A terminal and web browser.
-- An optional Gemini API key for live AI inference.
+- Use Python 3.11 to match the Ubuntu GitHub Actions workflow, or Python 3.14.7 for the verified Windows setup. The base package declares Python 3.10 as its minimum. The Streamlit and Gemini versions installed during release verification require Python 3.11 or newer.
+- SheetWise uses `openpyxl` and `pydantic` for the core workflow. The `dev` extra installs `pytest`, `ui` installs Streamlit, and `ai` installs the Gemini client and `python-dotenv`.
+- Use a terminal and web browser for the offline workflow. An API key is required only when requesting live Gemini inference.
 
 From the repository root, on Windows PowerShell:
 
@@ -103,11 +113,11 @@ python -m venv .venv
 python -m pip install -e ".[dev,ai,ui]"
 ```
 
-On macOS/Linux, activate the virtual environment using `source .venv/bin/activate` before installing dependencies.
+On macOS or Linux, activate the virtual environment with `source .venv/bin/activate`. Install `.[dev,ui]` to run the offline demo and full test suite with the optional Gemini packages omitted.
 
 ### Optional Gemini configuration
 
-Create a private `.env` file in the project root:
+For live inference, create a private `.env` file in the project root using settings such as these.
 
 ```dotenv
 GEMINI_API_KEY=your_key_here
@@ -116,7 +126,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 
 Use a model available to your Gemini API account.
 
-Do not commit `.env` or API credentials. The `.env.example` file documents configuration without exposing secrets.
+Keep `.env` private and outside Git. The public `.env.example` uses a credential placeholder.
 
 ## How to reproduce the checkpoint
 
@@ -138,7 +148,7 @@ For the offline demonstration:
 python scripts/run_ai_demo.py
 ```
 
-This uses the fictional JSON response in `samples/ai_demo_response.json`.
+The default command validates the fictional response in `samples/ai_demo_response.json` and writes `results/ai_proposals.json`. The latter is a saved local response even when its contents come from the offline fixture.
 
 For optional live Gemini classification:
 
@@ -146,7 +156,7 @@ For optional live Gemini classification:
 python scripts/run_ai_demo.py --live
 ```
 
-Live mode sends a small selection of fictional notes rather than the entire workbook. Successful results are cached to avoid unnecessary API usage.
+Live mode uses a cache when a valid response is available. An uncached or explicitly refreshed request sends selected fictional notes to Gemini. The resulting JSON is saved locally for later review.
 
 Automated tests and the offline demonstration require **zero Gemini API calls**.
 
@@ -156,20 +166,21 @@ Automated tests and the offline demonstration require **zero Gemini API calls**.
 python -m streamlit run app.py
 ```
 
-The Streamlit application provides a visual interface for workbook inspection, deterministic findings, AI proposals, record matching, and reviewer decisions.
+The Streamlit application has four tabs for workbook overview, deterministic validation, AI proposals and human review, and export results. Findings filters change the table display while the review report includes every finding.
 
-For the bundled demonstration, leave the workbook uploader empty to load the fictional sample.
+For the bundled demonstration, leave the workbook uploader empty to load the fictional sample. Workbook inspection enforces a 20 MB limit. Older Streamlit versions can display a larger server transport limit in the upload control.
 
-The interface uses local AI proposals or the included offline fixture; it does not independently call Gemini.
+For the bundled workbook, the interface checks any saved local response before using the offline fixture. Workbook uploads use explicitly uploaded proposals. The overview identifies the active source and any rejected file. It reports deterministic-only mode when no usable proposals are present, and the findings remain available in the UI and review-report download.
 
 ### Step 4 — Review and export corrections
 
 Confirm the relevant record identities and approve the suggested corrections.
 
-The application generates two downloadable artifacts:
+The **Export and Results** tab includes the review report and, after approval, the corrected workbook and its audit.
 
 - `sheetwise_organized.xlsx` — a new workbook containing approved changes.
 - `sheetwise_export_audit.json` — records changes, source references, integrity hashes, and validation results.
+- `sheetwise_review_report.json` — records the complete findings, original proposals, matches, and review decisions.
 
 The original workbook remains unchanged.
 
@@ -179,6 +190,14 @@ Alternatively, use the command-line exporter after saving an approved review rep
 python scripts/export_review.py --review results/sheetwise_review_report.json
 ```
 
+The CLI writes `results/sheetwise_organized.xlsx` and `results/sheetwise_organized.audit.json` by default. For a review of a different workbook, supply the same source with `--workbook` and the same rules with `--schema`.
+
+Review reports must include the original AI proposal and evidence quote for each
+match. Regenerate older review reports in Streamlit before using them for export.
+The exporter reruns validation and matching against the source workbook and
+checks the quoted evidence. These checks establish consistency with the workbook.
+The reviewer remains responsible for assessing the proposed values and identity.
+
 ### Step 5 — Run automated tests
 
 ```powershell
@@ -187,7 +206,14 @@ python -m pytest -q
 
 The tests cover extraction, deterministic validation, classification output, record matching, approval rules, export protections, and stabilization behavior.
 
-These tests do not require Gemini API access.
+The release check in a clean Windows environment recorded **115 passed, 0 failed, and 1 skipped**. Windows denied permission to create the symbolic link used by one CLI regression. The Ubuntu CI workflow installs `.[dev,ui]` and is the intended environment for that check. The suite runs offline.
+
+If Windows denies access to the default pytest temporary folder, use a fresh test directory under `results/`.
+
+```powershell
+$testTemp = Join-Path 'results' ('pytest-' + [guid]::NewGuid().ToString('N'))
+python -m pytest -q -rs -p no:cacheprovider --basetemp $testTemp
+```
 
 ## Safety and validation safeguards
 
@@ -198,30 +224,27 @@ The prototype incorporates the following safeguards:
 - **Human approval:** AI proposals require review before modifications are exported.
 - **Restricted writes:** Only approved suggestions for configured, previously empty cells are eligible for export.
 - **Traceability:** Each correction retains a reference to the original information.
-- **Hash verification:** The exporter checks workbook integrity against the review report.
-- **Conflict prevention:** Duplicate destinations and conflicting changes are rejected.
+- **Hash verification:** The exporter checks the input SHA-256, and the Streamlit workbook and audit share one verified export snapshot.
+- **Independent review checks:** The exporter rebuilds baseline findings and record matches from the source and checks the proposal's cited evidence.
+- **Conflict prevention:** Duplicate decisions, duplicate destinations, conflicts, and CLI paths that alias inputs or other outputs are rejected before writing.
 - **Post-export validation:** The generated workbook is checked again for remaining issues.
 - **Formula preservation:** Formula expressions are preserved, and Excel recalculation is requested when the output is opened.
 
 ## Limitations and future improvements
 
-The checkpoint is designed around a specific synthetic workbook schema and is not intended to repair arbitrary Excel files.
+The demo assumes a configured workbook layout and uses selected text notes. Complex drawings, images, embedded objects, macros, external links, and certain advanced Excel features are outside the supported export scope.
 
-The current AI component interprets selected text notes, rather than performing unrestricted analysis of all workbook content. Complex drawings, images, embedded objects, macros, and certain advanced Excel features are outside the supported export scope.
+Review JSON records a decision and is unsigned. It cannot authenticate a reviewer. Evidence checks establish that a quote occurs in the source, and the reviewer must assess the interpretation and record identity. The exporter preserves formula expressions and requests recalculation in a compatible spreadsheet application. Actual formula evaluation happens in that application.
 
-AI interpretations may still be incorrect even when their JSON structure is valid. For that reason, record matching, deterministic validation, and human approval remain essential.
+CLI path checks run before writes. Concurrent filesystem changes can invalidate a preflight check. The CLI writes the workbook and audit separately, so an interrupted export can leave an incomplete pair. Verify the audit hash against the workbook before relying on the pair.
 
-The exporter requests formula recalculation but does not evaluate Excel formulas using Python.
-
-Future improvements may include additional synthetic datasets, more flexible schema configurations, stronger record matching, expanded review metadata, and formal performance and classification accuracy evaluations.
+Future work may cover additional fictional datasets, more flexible schemas, stronger matching, and measured classification accuracy. OCR, complex workbook object handling, external integrations, and authenticated approvals are deferred.
 
 ## Public repository and academic-use notice
 
 SheetWise AI Organizer is an **academic software engineering prototype** intended to demonstrate a modular AI-assisted spreadsheet workflow.
 
-It is not designed for consequential production decisions or the processing of confidential information.
-
-All public demonstration data is fictional. API keys, private workbooks, generated reports containing sensitive information, and local credentials must remain outside the public repository.
+The release is limited to academic use with fictional data. Production decisions, medical-document analysis, and payroll processing are outside its scope. Keep API keys, private workbook files, generated reports, and caches out of the public repository.
 
 The project demonstrates a complete checkpoint workflow:
 

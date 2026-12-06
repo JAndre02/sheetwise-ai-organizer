@@ -15,9 +15,12 @@ from typing import Any
 import unicodedata
 
 from openpyxl.utils.cell import column_index_from_string
+from openpyxl.worksheet.cell_range import CellRange
 
-from .ai_classifier import ProposalBatch
+from .ai_classifier import Proposal, ProposalBatch
+from .cell_updates import convert_proposed_value, is_empty_destination
 from .excel_reader import ExtractedCell, WorkbookExtraction
+from .validation import is_missing
 
 
 @dataclass
@@ -41,9 +44,12 @@ class MatchResult:
     suggestions: list[CellSuggestion] = field(default_factory=list)
     unresolved_fields: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    proposal: Proposal | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        result["proposal"] = self.proposal.model_dump() if self.proposal else None
+        return result
 
 
 def _normalize(value: str) -> str:
@@ -53,17 +59,6 @@ def _normalize(value: str) -> str:
         if not unicodedata.combining(c)
     )
     return " ".join(plain.casefold().split())
-
-
-def _empty(cell: ExtractedCell | None) -> bool:
-    return (
-        cell is None
-        or cell.value is None
-        or (
-            isinstance(cell.value, str)
-            and not cell.value.strip()
-        )
-    )
 
 
 def _source(sheet: str, column: str, row: int) -> str:
@@ -125,6 +120,7 @@ def match_proposals(
             proposed_person=proposal.person,
             matched_person=None,
             status="UNMAPPED",
+            proposal=proposal,
         )
 
         results.append(result)
@@ -145,7 +141,8 @@ def match_proposals(
             )
             continue
 
-        if not proposal.person or not proposal.person.strip():
+        target_name = _normalize(proposal.person or "")
+        if not target_name:
             result.status = "NO_MATCH"
             result.warnings.append(
                 "Proposal does not identify a person."
@@ -173,39 +170,25 @@ def match_proposals(
                     cell.row, {}
                 )[cell.column] = cell
 
-        target_name = _normalize(proposal.person)
-
-        exact = []
-        tentative = []
+        first_name_only = " " not in target_name
+        candidates = []
 
         for row_number, cells in sorted(rows.items()):
 
             person_cell = cells.get(person_column)
 
             if (
-                _empty(person_cell)
-                or not isinstance(person_cell.value, str)
+                is_missing(person_cell)
+                or person_cell.kind != "text"
             ):
                 continue
 
             workbook_name = person_cell.value.strip()
             normalized_name = _normalize(workbook_name)
 
-            if normalized_name == target_name:
-                exact.append(
-                    (row_number, cells, workbook_name)
-                )
-
-            elif (
-                " " not in target_name
-                and normalized_name.split(" ")[0] == target_name
-            ):
-                tentative.append(
-                    (row_number, cells, workbook_name)
-                )
-
-        # Prefer exact matches over first-name-only matches.
-        candidates = exact if exact else tentative
+            comparison_name = normalized_name.split(" ", 1)[0] if first_name_only else normalized_name
+            if comparison_name == target_name:
+                candidates.append((row_number, cells, workbook_name))
 
         result.candidate_rows = [
             row for row, _, _ in candidates
@@ -228,9 +211,7 @@ def match_proposals(
         row, row_cells, full_name = candidates[0]
 
         result.matched_person = full_name
-        result.status = (
-            "EXACT" if exact else "REVIEW_IDENTITY"
-        )
+        result.status = "REVIEW_IDENTITY" if first_name_only else "EXACT"
 
         if result.status == "REVIEW_IDENTITY":
             result.warnings.append(
@@ -238,6 +219,7 @@ def match_proposals(
             )
 
         filled_by_proposal: set[str] = set()
+        merged_ranges = [CellRange(ref) for ref in sheet.merged_ranges]
 
         # Compare AI values with configured Excel columns.
         for field_name, column_letter in rule.get(
@@ -253,9 +235,23 @@ def match_proposals(
 
             col = column_index_from_string(column_letter)
             existing = row_cells.get(col)
+            address = f"{column_letter}{row}"
+            ref = _source(proposal.category, column_letter, row)
 
-            if _empty(existing):
-                action = "FILL_EMPTY"
+            if existing is None or is_empty_destination(existing.value, existing.excel_data_type):
+                field_rule = table["fields"].get(column_letter)
+                try:
+                    if col > last_column or not isinstance(field_rule, dict):
+                        raise ValueError("Destination has no supported field rule")
+                    if sheet.protected:
+                        raise ValueError("Destination worksheet is protected")
+                    if any(address in merged for merged in merged_ranges):
+                        raise ValueError("Merged destination cannot be edited")
+                    convert_proposed_value(proposed_value, field_name, field_rule)
+                    action = "FILL_EMPTY"
+                except ValueError as error:
+                    action = "BLOCKED"
+                    result.warnings.append(f"{ref}: {error}")
 
             elif _equal_value(
                 existing.value,
@@ -266,12 +262,6 @@ def match_proposals(
 
             else:
                 action = "CONFLICT"
-
-            ref = _source(
-                proposal.category,
-                column_letter,
-                row,
-            )
 
             result.suggestions.append(
                 CellSuggestion(
@@ -305,7 +295,7 @@ def match_proposals(
             col = column_index_from_string(column_letter)
 
             if (
-                _empty(row_cells.get(col))
+                is_missing(row_cells.get(col))
                 and column_letter not in filled_by_proposal
             ):
                 label = field_config.get(
@@ -376,6 +366,9 @@ def build_review_entry(
             raise ValueError(
                 "Conflicting populated cells cannot be auto-approved."
             )
+
+        if any(s.action == "BLOCKED" for s in result.suggestions):
+            raise ValueError("A proposed change is not eligible for export.")
 
         changes = [
             {

@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 
 from sheetwise.excel_writer import (
-    ExportError,
     export_approved_changes,
     revalidate_export,
 )
+from sheetwise.output_paths import check_output_paths
 from sheetwise.validation import load_schema
 
 
@@ -50,13 +50,18 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    report = json.loads(
-        args.review.read_text(encoding="utf-8")
-    )
-
-    schema = load_schema(args.schema)
+    try:
+        audit_path = args.output.with_suffix(".audit.json")
+        check_output_paths(
+            outputs=(args.output, audit_path),
+            inputs=(args.workbook, args.review, args.schema, Path(__file__)),
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
     try:
+        report = json.loads(args.review.read_text(encoding="utf-8"))
+        schema = load_schema(args.schema)
         result = export_approved_changes(
             args.workbook.read_bytes(),
             report,
@@ -69,7 +74,7 @@ def main() -> int:
             schema,
         )
 
-    except ExportError as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
 
     args.output.parent.mkdir(
@@ -79,10 +84,6 @@ def main() -> int:
 
     args.output.write_bytes(
         result.workbook_bytes
-    )
-
-    audit_path = args.output.with_suffix(
-        ".audit.json"
     )
 
     audit_path.write_text(

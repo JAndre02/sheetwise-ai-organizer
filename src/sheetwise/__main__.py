@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 from .excel_reader import extract_workbook
+from .output_paths import check_output_paths
 from .validation import load_schema, validate_workbook
 
 
@@ -44,6 +45,15 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+
+    if args.output:
+        try:
+            check_output_paths(
+                outputs=(args.output,),
+                inputs=(args.workbook, args.schema, Path(__file__)),
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
 
     try:
         extraction = extract_workbook(args.workbook)

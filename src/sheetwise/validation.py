@@ -71,7 +71,7 @@ def load_schema(path: str | Path) -> dict[str, Any]:
     return schema
 
 
-def _missing(cell: ExtractedCell | None) -> bool:
+def is_missing(cell: ExtractedCell | None) -> bool:
     return (
         cell is None
         or cell.value is None
@@ -83,7 +83,7 @@ def _missing(cell: ExtractedCell | None) -> bool:
 
 
 def _parse_date(cell: ExtractedCell | None) -> date | None:
-    if _missing(cell) or cell.kind == "formula":
+    if is_missing(cell) or cell.kind == "formula":
         return None
 
     raw = cell.value
@@ -207,7 +207,7 @@ def validate_workbook(
 
             key = cells.get(key_col)
 
-            if not _missing(key) and key.kind != "formula":
+            if not is_missing(key) and key.kind != "formula":
                 id_count += 1
 
             # ---------------------------------------------
@@ -230,7 +230,7 @@ def validate_workbook(
                     col_letter,
                 )
 
-                if _missing(cell):
+                if is_missing(cell):
 
                     if field_config.get("required", False):
                         add(
@@ -319,7 +319,7 @@ def validate_workbook(
                 trigger = cells.get(trigger_col)
 
                 if (
-                    _missing(trigger)
+                    is_missing(trigger)
                     or trigger.value != conditional["equals"]
                 ):
                     continue
@@ -332,7 +332,7 @@ def validate_workbook(
                         column_index_from_string(col_letter)
                     )
 
-                    if _missing(target):
+                    if is_missing(target):
                         add(
                             "CONDITIONAL_REQUIRED",
                             "ERROR",
@@ -357,7 +357,7 @@ def validate_workbook(
                         column_index_from_string(col_letter)
                     )
 
-                    if not _missing(target):
+                    if not is_missing(target):
                         add(
                             "CONDITIONAL_EMPTY",
                             "WARNING",
@@ -430,7 +430,7 @@ def validate_workbook(
             # Duplicate identifiers and contradictions
             # ---------------------------------------------
 
-            if not _missing(key) and key.kind == "text":
+            if not is_missing(key) and key.kind == "text":
 
                 id_value = str(key.value).strip()
 
@@ -527,7 +527,7 @@ def validate_workbook(
             if (
                 cell.row >= int(config["start_row"])
                 and cell.column > last_col
-                and not _missing(cell)
+                and not is_missing(cell)
             ):
                 add(
                     "OUTSIDE_TABLE_CONTENT",

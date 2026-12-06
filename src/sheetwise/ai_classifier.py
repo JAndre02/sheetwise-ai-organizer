@@ -28,7 +28,7 @@ class SourceNote(BaseModel):
 
 
 class Proposal(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     source_ref: str
     category: Literal[
@@ -240,14 +240,26 @@ def validate_response(
 ) -> ProposalBatch:
     """Validate output structure and source grounding."""
 
-    batch = ProposalBatch.model_validate_json(
-        raw_json
-    )
+    batch = ProposalBatch.model_validate_json(raw_json)
+    _verify_evidence(batch, {note.source_ref: note.text for note in notes})
+    return batch
 
-    sources = {
-        note.source_ref: note.text
-        for note in notes
-    }
+
+def verify_workbook_evidence(batch: ProposalBatch, extraction: WorkbookExtraction) -> None:
+    """Verify references and exact quotes against text cells and comments."""
+    needed = {proposal.source_ref for proposal in batch.proposals}
+    sources: dict[str, str] = {}
+    for sheet in extraction.sheets:
+        for cell in sheet.cells:
+            if cell.source in needed and cell.kind == "text" and isinstance(cell.value, str):
+                sources[cell.source] = cell.value
+            comment_ref = f"{cell.source}#comment"
+            if comment_ref in needed and cell.comment:
+                sources[comment_ref] = cell.comment
+    _verify_evidence(batch, sources)
+
+
+def _verify_evidence(batch: ProposalBatch, sources: dict[str, str]) -> None:
 
     for proposal in batch.proposals:
         source_text = sources.get(
@@ -273,11 +285,8 @@ def validate_response(
                 date.fromisoformat(proposal.date)
             except ValueError as exc:
                 raise ValueError(
-                    "AI supplied a non-ISO or invalid date"
+                    "Invalid ISO date supplied by AI"
                 ) from exc
-
-    return batch
-
 
 # --------------------------------------------------
 # 5. Gemini API integration

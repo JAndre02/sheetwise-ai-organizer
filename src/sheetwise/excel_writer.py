@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from io import BytesIO
+import json
 import math
 import re
 from typing import Any
@@ -18,7 +19,13 @@ from zipfile import BadZipFile, ZipFile
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.utils.cell import column_index_from_string
+from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.workbook.properties import CalcProperties
+
+from .cell_updates import convert_proposed_value, is_empty_destination
+from .excel_reader import extract_workbook_bytes
+from .review_report import verify_review_report
+from .validation import ValidationReport, validate_workbook
 
 
 class ExportError(ValueError):
@@ -31,6 +38,8 @@ class ExportResult:
     input_sha256: str
     output_sha256: str
     changes: list[dict[str, Any]]
+    baseline: ValidationReport
+    schema_sha256: str
 
     @property
     def applied_count(self) -> int:
@@ -60,20 +69,6 @@ def _parse_ref(ref: Any) -> tuple[str, str, bool]:
     if match is None:
         raise ExportError(f"Invalid source or target reference: {ref!r}")
     return match.group(1).replace("''", "'"), match.group(2), bool(match.group(3))
-
-
-def _ref(sheet: str, cell: str) -> str:
-    return f"'{sheet.replace(chr(39), chr(39) * 2)}'!{cell}"
-
-
-def _ensure_source(wb: Any, ref: str) -> None:
-    sheet_name, address, comment = _parse_ref(ref)
-    if sheet_name not in wb.sheetnames:
-        raise ExportError(f"Source sheet is missing: {sheet_name}")
-    cell = wb[sheet_name][address]
-    value = cell.comment.text if comment and cell.comment else cell.value
-    if value is None or (isinstance(value, str) and not value.strip()):
-        raise ExportError(f"Evidence source is empty: {ref}")
 
 
 def _guard_package(data: bytes) -> None:
@@ -117,36 +112,16 @@ def _structure(wb: Any) -> list[tuple[Any, ...]]:
     ]
 
 
-def _convert(value: Any, field: str, rule: dict[str, Any]) -> Any:
-    if field == "date" and rule.get("type") == "date":
-        if not isinstance(value, str):
-            raise ExportError("Dates must use ISO 8601 strings (YYYY-MM-DD)")
-        try:
-            result = date.fromisoformat(value)
-        except ValueError as exc:
-            raise ExportError(f"Invalid ISO date: {value!r}") from exc
-        if not 1900 <= result.year <= 9999:
-            raise ExportError("Excel date is outside the supported date range")
-        return result
-
-    if field == "amount" and rule.get("type") == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ExportError("Amount must be a JSON number, not text")
-        if not math.isfinite(value):
-            raise ExportError("Non-finite numeric amount")
-        if rule.get("positive") and value <= 0:
-            raise ExportError("Amount must be positive according to the schema")
-        return value
-
-    raise ExportError(f"Unsupported export field/type: {field}")
-
-
 def _same(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return math.isfinite(a) and math.isfinite(b) and a == b
     return type(a) is type(b) and a == b
+
+
+def _schema_sha256(schema: dict[str, Any]) -> str:
+    return sha256(json.dumps(schema, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def export_approved_changes(
@@ -160,33 +135,11 @@ def export_approved_changes(
     ambiguous identities, forged destinations, and duplicate target writes.
     """
     _guard_package(workbook_bytes)
-    input_hash = sha256(workbook_bytes).hexdigest()
-    if review_report.get("workbook_sha256") != input_hash:
-        raise ExportError("Workbook SHA-256 mismatch; use the original reviewed file")
-
-    baseline = review_report.get("validation_report") or {}
-    if baseline.get("sha256") != input_hash:
-        raise ExportError("Validation report does not match the original workbook")
-    if baseline.get("schema_version") != schema.get("schema_version"):
-        raise ExportError("Review report and export schema versions differ")
-
-    matches = review_report.get("match_results")
-    decisions = review_report.get("review_decisions")
-    if not isinstance(matches, list) or not isinstance(decisions, list):
-        raise ExportError("Missing matches or human review decisions")
-
-    match_by_id = {}
-    for match in matches:
-        ident = match.get("match_id") if isinstance(match, dict) else None
-        if not ident or ident in match_by_id:
-            raise ExportError("Duplicate or missing match ID")
-        match_by_id[ident] = match
-
-    if any(not isinstance(d, dict) for d in decisions):
-        raise ExportError("Review decisions must be objects")
-    approved = [d for d in decisions if d.get("decision") == "APPROVED"]
-    if not approved:
-        raise ExportError("No approved changes are available for export")
+    try:
+        extraction = extract_workbook_bytes(workbook_bytes)
+        verified = verify_review_report(review_report, extraction, schema)
+    except (ValueError, KeyError, TypeError, BadZipFile, InvalidFileException) as error:
+        raise ExportError(str(error)) from error
 
     wb = load_workbook(BytesIO(workbook_bytes), data_only=False, keep_links=False)
     try:
@@ -195,81 +148,29 @@ def export_approved_changes(
                 raise ExportError("Worksheet exceeds safe export size")
         formulas_before = _formula_map(wb)
         structure_before = _structure(wb)
-        seen_matches: set[str] = set()
         seen_targets: set[str] = set()
         audit: list[dict[str, Any]] = []
 
         # Validate *all* edits before making any change to the in-memory workbook.
         edits: list[tuple[Any, Any, dict[str, Any]]] = []
-        for decision in approved:
-            match_id = decision.get("match_id")
-            if match_id in seen_matches:
-                raise ExportError(f"Repeated approval for match: {match_id}")
-            seen_matches.add(match_id)
-            match = match_by_id.get(match_id)
-            if match is None:
-                raise ExportError(f"Approval refers to an unknown match: {match_id}")
-            status = match.get("status")
-            if status not in ("EXACT", "REVIEW_IDENTITY"):
-                raise ExportError("Cannot approve unmatched or ambiguous records")
-            if status == "REVIEW_IDENTITY" and decision.get("identity_confirmed") is not True:
-                raise ExportError("First-name match requires confirmed identity")
-            if (
-                decision.get("source_ref") != match.get("source_ref")
-                or decision.get("matched_person") != match.get("matched_person")
-            ):
-                raise ExportError("Decision provenance does not match proposed record")
-
-            _ensure_source(wb, match["source_ref"])
-            category = match.get("category")
-            mapping = schema.get("ai_matching", {}).get(category)
-            table = schema.get("sheets", {}).get(category)
-            if not isinstance(mapping, dict) or not isinstance(table, dict):
-                raise ExportError(f"Missing approved mapping for category: {category}")
-            if category not in wb.sheetnames:
-                raise ExportError(f"Destination worksheet is missing: {category}")
-            ws = wb[category]
+        for match, changes in verified.approvals:
+            mapping = schema["ai_matching"][match.category]
+            table = schema["sheets"][match.category]
+            ws = wb[match.category]
             if ws.protection.sheet:
                 raise ExportError("Destination worksheet is protected")
 
-            rows = match.get("candidate_rows")
-            if not isinstance(rows, list) or len(rows) != 1 or type(rows[0]) is not int:
-                raise ExportError("Approved match must identify one row")
-            row = rows[0]
-            if row < int(table["start_row"]) or row > ws.max_row:
-                raise ExportError("Target row is outside the supported data table")
-            person_col = mapping.get("person_column")
-            person_cell = ws[f"{person_col}{row}"]
-            if person_cell.value != match.get("matched_person"):
-                raise ExportError("Matched person no longer matches the workbook row")
-
-            suggestions = match.get("suggestions", [])
-            suggestions_by_ref = {s.get("target_ref"): s for s in suggestions}
-            if len(suggestions_by_ref) != len(suggestions):
-                raise ExportError("Duplicate suggestions in match")
-            if any(s.get("action") == "CONFLICT" for s in suggestions):
-                raise ExportError("Conflict in match; resolve separately before export")
-
-            changes = decision.get("approved_changes")
-            if not isinstance(changes, list) or not changes:
-                raise ExportError("Approval contains no selected cell changes")
+            row = match.candidate_rows[0]
+            suggestions = {suggestion.target_ref: suggestion for suggestion in match.suggestions}
             for change in changes:
-                target = change.get("target_ref")
+                target = change.target_ref
                 if target in seen_targets:
                     raise ExportError(f"Multiple approvals target the same cell: {target}")
                 seen_targets.add(target)
                 target_sheet, address, is_comment = _parse_ref(target)
-                if is_comment or target_sheet != category:
+                if is_comment or target_sheet != match.category:
                     raise ExportError("Destination must be a mapped cell in its category")
-                suggestion = suggestions_by_ref.get(target)
-                if not suggestion or suggestion.get("action") != "FILL_EMPTY":
-                    raise ExportError(f"Unapproved or nonempty-cell suggestion: {target}")
-                if change.get("source_ref") != match["source_ref"]:
-                    raise ExportError("Change provenance does not match evidence source")
-                if not _same(change.get("new_value"), suggestion.get("proposed_value")):
-                    raise ExportError("Approved value differs from the reviewed proposal")
-
-                field_name = suggestion.get("field_name")
+                field_name = suggestions[target].field_name
                 column = mapping.get("field_columns", {}).get(field_name)
                 if not column or address != f"{column}{row}":
                     raise ExportError(f"Target is not allowed by field mapping: {target}")
@@ -278,17 +179,18 @@ def export_approved_changes(
                 field_rule = table.get("fields", {}).get(column)
                 if not isinstance(field_rule, dict):
                     raise ExportError("No schema validation rule for target field")
-                value = _convert(change["new_value"], field_name, field_rule)
+                try:
+                    value = convert_proposed_value(change.new_value, field_name, field_rule)
+                except ValueError as error:
+                    raise ExportError(str(error)) from error
                 cell = ws[address]
                 if isinstance(cell, MergedCell) or any(address in merged for merged in ws.merged_cells.ranges):
                     raise ExportError(f"Merged destination cannot be edited: {target}")
-                if cell.data_type == "f" or cell.value not in (None, ""):
+                if not is_empty_destination(cell.value, cell.data_type):
                     raise ExportError(f"Refusing to overwrite a populated cell: {target}")
-                if suggestion.get("existing_value") not in (None, ""):
-                    raise ExportError("Suggestion expected an empty destination")
                 edits.append((cell, value, {
-                    "match_id": match_id,
-                    "source_ref": match["source_ref"],
+                    "match_id": match.match_id,
+                    "source_ref": match.source_ref,
                     "target_ref": target,
                     "field_name": field_name,
                     "old_value": None,
@@ -343,9 +245,11 @@ def export_approved_changes(
 
     return ExportResult(
         workbook_bytes=content,
-        input_sha256=input_hash,
+        input_sha256=extraction.sha256,
         output_sha256=sha256(content).hexdigest(),
         changes=audit,
+        baseline=verified.validation,
+        schema_sha256=_schema_sha256(schema),
     )
 
 
@@ -354,24 +258,19 @@ def revalidate_export(
     original_report: dict[str, Any],
     schema: dict[str, Any],
 ) -> dict[str, Any]:
-    """Rerun Phase 2 rules on a temporary output file, without Gemini calls.
+    """Rerun Phase 2 rules on the output bytes, without Gemini calls.
 
     Findings are matched by rule + source coordinates, not their unstable F-IDs.
     """
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
+    if original_report.get("workbook_sha256") != result.input_sha256:
+        raise ExportError("Review report does not match the exported workbook's source")
+    if _schema_sha256(schema) != result.schema_sha256:
+        raise ExportError("Revalidation requires the schema used for export")
+    if sha256(result.workbook_bytes).hexdigest() != result.output_sha256:
+        raise ExportError("Exported workbook SHA-256 mismatch")
 
-    from .excel_reader import extract_workbook
-    from .validation import validate_workbook
-
-    with TemporaryDirectory() as temp:
-        path = Path(temp) / "sheetwise_export.xlsx"
-        path.write_bytes(result.workbook_bytes)
-        updated = validate_workbook(
-            extract_workbook(path), schema
-        ).to_dict()
-
-    before = original_report.get("validation_report", {}).get("findings", [])
+    updated = validate_workbook(extract_workbook_bytes(result.workbook_bytes), schema).to_dict()
+    before = result.baseline.to_dict()["findings"]
     after = updated["findings"]
 
     def signature(finding: dict[str, Any]) -> tuple[Any, ...]:

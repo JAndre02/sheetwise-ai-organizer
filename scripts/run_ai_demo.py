@@ -19,6 +19,7 @@ from sheetwise.ai_classifier import (
     validate_response,
 )
 from sheetwise.excel_reader import extract_workbook
+from sheetwise.output_paths import check_output_paths
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,13 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    dotenv_path = ROOT / ".env"
+    input_paths = (SAMPLE, SCHEMA, FIXTURE, Path(__file__), dotenv_path)
+    try:
+        check_output_paths(outputs=(args.output,), inputs=input_paths)
+    except ValueError as error:
+        parser.error(str(error))
+
     # Public synthetic workbook only.
     extraction = extract_workbook(SAMPLE)
 
@@ -100,7 +108,7 @@ def main() -> None:
 
         from dotenv import load_dotenv
 
-        load_dotenv(ROOT / ".env")
+        load_dotenv(dotenv_path)
 
         model = os.getenv(
             "GEMINI_MODEL",
@@ -117,6 +125,11 @@ def main() -> None:
             / "ai_cache"
             / f"{cache_key}.json"
         )
+
+        try:
+            check_output_paths(outputs=(args.output, cache_path), inputs=input_paths)
+        except ValueError as error:
+            parser.error(str(error))
 
         if cache_path.exists() and not args.refresh:
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time
 import hashlib
+from io import BytesIO
 import math
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ class ExtractedSheet:
     formula_count: int = 0
     comment_count: int = 0
     cells: list[ExtractedCell] = field(default_factory=list)
+    protected: bool = False
 
 
 @dataclass
@@ -134,15 +136,37 @@ def extract_workbook(
     if source.stat().st_size > max_file_bytes:
         raise ValueError("Workbook exceeds configured maximum file size")
 
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    with ZipFile(source) as zipped:
+    return extract_workbook_bytes(
+        source.read_bytes(),
+        filename=source.name,
+        max_file_bytes=max_file_bytes,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_worksheet_cells=max_worksheet_cells,
+    )
+
+
+def extract_workbook_bytes(
+    data: bytes,
+    *,
+    filename: str = "workbook.xlsx",
+    max_file_bytes: int = 20_000_000,
+    max_uncompressed_bytes: int = 100_000_000,
+    max_worksheet_cells: int = 150_000,
+) -> WorkbookExtraction:
+    """Extract and hash the same immutable workbook bytes."""
+    if len(data) > max_file_bytes:
+        raise ValueError("Workbook exceeds configured maximum file size")
+
+    digest = hashlib.sha256(data).hexdigest()
+    stream = BytesIO(data)
+    with ZipFile(stream) as zipped:
         total_uncompressed = sum(info.file_size for info in zipped.infolist())
         if total_uncompressed > max_uncompressed_bytes:
             raise ValueError("Workbook exceeds uncompressed size safety limit")
         warnings = _zip_warnings(zipped)
 
     # Not read_only: standard comments must be inspectable. Never call save().
-    workbook = load_workbook(source, data_only=False, read_only=False, keep_links=False)
+    workbook = load_workbook(stream, data_only=False, read_only=False, keep_links=False)
     sheets: list[ExtractedSheet] = []
     try:
         for worksheet in workbook.worksheets:
@@ -158,6 +182,7 @@ def extract_workbook(
                 state=worksheet.sheet_state,
                 max_row=worksheet.max_row,
                 max_column=worksheet.max_column,
+                protected=bool(worksheet.protection.sheet),
                 merged_ranges=[str(r) for r in worksheet.merged_cells.ranges],
                 data_validation_count=(
                     len(worksheet.data_validations.dataValidation)
@@ -192,7 +217,7 @@ def extract_workbook(
         workbook.close()
 
     return WorkbookExtraction(
-        filename=source.name,
+        filename=filename,
         sha256=digest,
         sheets=sheets,
         warnings=warnings,
