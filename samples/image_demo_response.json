@@ -1,0 +1,19 @@
+{
+  "document_type": "supporting_letter",
+  "employee_name": "Alex Example",
+  "employee_id": "DEMO-001",
+  "issue_date": null,
+  "leave_start": "2026-11-10",
+  "leave_end": "2026-11-12",
+  "stated_duration_days": 3,
+  "evidence": {
+    "document_type": "FICTIONAL SUPPORTING LETTER",
+    "employee_name": "Employee: Alex Example",
+    "employee_id": "Employee ID: DEMO-001",
+    "leave_start": "Leave start: 2026-11-10",
+    "leave_end": "Leave end: 2026-11-12",
+    "stated_duration_days": "Stated duration: 3 days"
+  },
+  "missing_fields": ["issue_date"],
+  "unclear_fields": []
+}

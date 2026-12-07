@@ -108,7 +108,8 @@ class _Package:
         self.members = {entry.filename: entry for entry in entries if not entry.is_dir()}
         if len(self.members) != sum(not entry.is_dir() for entry in entries):
             raise _InspectionError("AMBIGUOUS_PACKAGE_MEMBERS")
-        if any(name.startswith("/") or "\\" in name or ".." in name.split("/") for name in self.members):
+        if any(name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/")
+               for name in self.members):
             raise _InspectionError("INVALID_PACKAGE_MEMBER_PATH")
         self.defaults: dict[str, str] = {}
         self.overrides: dict[str, str] = {}
@@ -165,13 +166,23 @@ class _Package:
 
     def _target(self, source: str, target: str) -> str | None:
         uri = urlsplit(target)
-        if uri.netloc or uri.scheme or not uri.path or "\\" in uri.path:
+        if uri.netloc or uri.scheme or uri.query or uri.fragment or not uri.path:
             return None
-        raw = posixpath.normpath(posixpath.join(posixpath.dirname(source), uri.path)).lstrip("/")
-        for path in (raw, unquote(raw)):
-            if path in self.members:
-                return path
-        return None
+        path = unquote(uri.path, errors="strict")
+        if (path.count("/") != uri.path.count("/") or any(char in path for char in "\\:\x00")
+                or any(part == ".." and raw != ".." for raw, part in zip(uri.path.split("/"), path.split("/")))):
+            return None
+        parent = posixpath.dirname(source)
+        components = parent.split("/") if parent and not path.startswith("/") else []
+        for part in path.split("/"):
+            if part == "..":
+                if not components:
+                    return None
+                components.pop()
+            elif part and part != ".":
+                components.append(part)
+        normalized = "/".join(components)
+        return normalized if normalized in self.members else None
 
     def links(self, source: str) -> dict[str, _Relationship]:
         return self.relationships.get(source, {})
@@ -573,7 +584,15 @@ def _anchor_position(anchor: ET.Element, ns: str, kind: str) -> tuple[dict, bool
     return position, None in position.values()
 
 
-def _drawing_inventory(package: _Package, part: str, remaining: int) -> tuple[int, list[dict], bool]:
+@dataclass(frozen=True)
+class _DrawingPlacement:
+    anchor_index: int
+    picture_index: int
+    media_part: str
+    position: dict
+
+
+def _drawing_inventory(package: _Package, part: str, remaining: int) -> tuple[int, list[_DrawingPlacement], bool]:
     try:
         root = package.xml(part)
         ns = _namespace(root, "wsDr", (_DRAWING, _STRICT_DRAWING))
@@ -583,26 +602,30 @@ def _drawing_inventory(package: _Package, part: str, remaining: int) -> tuple[in
     count, positions, incomplete = 0, [], False
     links = package.links(part)
     used_images = set()
-    for anchor in root:
+    for anchor_index, anchor in enumerate(root, 1):
         kind = kinds.get(anchor.tag)
         if kind is None:
             incomplete = True
             continue
         inspected_blips = set()
-        for picture in anchor.findall(ns + "pic"):
+        for picture_index, picture in enumerate(anchor.findall(ns + "pic"), 1):
             blips = [node for node in picture.iter() if node.tag in _BLIP_TAGS]
             inspected_blips.update(blips)
             embeds = [_rel_id(node, "embed") for node in blips]
             resolved = {identifier for identifier in embeds if identifier in links and links[identifier].kind == "image"
                         and links[identifier].target}
             used_images.update(resolved)
-            incomplete |= (len(blips) != 1 or len(resolved) != 1 or any(_rel_id(node, "link") for node in blips))
-            if resolved:
-                count += 1
-                position, missing_coordinates = _anchor_position(anchor, ns, kind)
-                incomplete |= missing_coordinates
-                if len(positions) < remaining:
-                    positions.append(position)
+            fill = picture.find(ns + "blipFill")
+            if (len(blips) != 1 or len(resolved) != 1 or fill is None
+                    or blips[0] not in fill or _rel_id(blips[0], "link")):
+                incomplete = True
+                continue
+            count += 1
+            position, missing_coordinates = _anchor_position(anchor, ns, kind)
+            incomplete |= missing_coordinates
+            if len(positions) < remaining:
+                part_name = links[embeds[0]].target
+                positions.append(_DrawingPlacement(anchor_index, picture_index, part_name, position))
         incomplete |= any((node.tag in _BLIP_TAGS and node not in inspected_blips)
                           or node.tag.endswith("}AlternateContent") for node in anchor.iter())
         incomplete |= anchor.find(ns + "grpSp") is not None
@@ -610,13 +633,16 @@ def _drawing_inventory(package: _Package, part: str, remaining: int) -> tuple[in
     return count, positions, incomplete
 
 
-def _image_placements(package: _Package, sheets: list[_Sheet]) -> tuple[int, list[dict], bool]:
+def _image_placements(
+    package: _Package, sheets: list[_Sheet], image_sources: dict[str, tuple[str, str]] | None,
+) -> tuple[int, list[dict], bool]:
     total, recorded, cached = 0, 0, 0
     inventory, drawings = [], {}
     incomplete = False
     for sheet in sheets:
         count, placements = 0, []
-        for part in sorted(sheet.drawing_parts):
+        sheet_index = sheet.summary["index"]
+        for drawing_index, part in enumerate(sorted(sheet.drawing_parts), 1):
             if part not in drawings:
                 drawings[part] = _drawing_inventory(package, part, MAX_REPORTED_IMAGE_PLACEMENTS - cached)
                 cached += len(drawings[part][1])
@@ -624,7 +650,12 @@ def _image_placements(package: _Package, sheets: list[_Sheet]) -> tuple[int, lis
             count += part_count
             incomplete |= partial
             additions = positions[:MAX_REPORTED_IMAGE_PLACEMENTS - recorded]
-            placements.extend(additions)
+            for item in additions:
+                placement_id = f"sheet-{sheet_index}-drawing-{drawing_index}-anchor-{item.anchor_index}-picture-{item.picture_index}"
+                media_id = "media-" + sha256(item.media_part.encode("utf-8")).hexdigest()
+                placements.append({**item.position, "placement_id": placement_id, "media_id": media_id})
+                if image_sources is not None:
+                    image_sources[placement_id] = (item.media_part, package.content_type(item.media_part))
             recorded += len(additions)
         total += count
         if count:
@@ -633,7 +664,9 @@ def _image_placements(package: _Package, sheets: list[_Sheet]) -> tuple[int, lis
     return total, inventory, incomplete or recorded < total
 
 
-def _embedded_objects(package: _Package, sheets: list[_Sheet], other_sheets: list[str]) -> dict:
+def _embedded_objects(
+    package: _Package, sheets: list[_Sheet], other_sheets: list[str], image_sources: dict[str, tuple[str, str]] | None,
+) -> dict:
     names = {name.lower() for name in package.members}
     links = [link for group in package.relationships.values() for link in group.values()]
     kinds = {link.kind for link in links}
@@ -646,7 +679,7 @@ def _embedded_objects(package: _Package, sheets: list[_Sheet], other_sheets: lis
     image_parts = {part for part in package.members if part.lower().startswith("xl/media/")
                    and package.content_type(part).startswith("image/")}
     image_parts.update(package.related_images)
-    count, inventory, incomplete = _image_placements(package, sheets)
+    count, inventory, incomplete = _image_placements(package, sheets, image_sources)
     incomplete |= (unassociated_drawings or any(sheet.unmeasured_drawings for sheet in sheets) or "vmldrawing" in kinds
                    or any(name.endswith(".vml") for name in names))
     incomplete |= any(link.kind == "drawing" and link.target not in drawing_parts for link in links)
@@ -806,7 +839,10 @@ def _schema_compatibility(schema: _Schema | None, issue: str | None, sheets: dic
     }
 
 
-def _inspect_package(archive: ZipFile, size: int, schema: _Schema | None, schema_issue: str | None) -> dict:
+def _inspect_package(
+    archive: ZipFile, size: int, schema: _Schema | None, schema_issue: str | None,
+    *, image_sources: dict[str, tuple[str, str]] | None = None,
+) -> dict:
     package = _Package(archive)
     workbook = package.linked_part("", "officedocument")
     if workbook is None:
@@ -848,7 +884,7 @@ def _inspect_package(archive: ZipFile, size: int, schema: _Schema | None, schema
         sheets[name] = observed
 
     summaries = [sheet.summary for sheet in sheets.values()]
-    objects = _embedded_objects(package, list(sheets.values()), other_sheets)
+    objects = _embedded_objects(package, list(sheets.values()), other_sheets, image_sources)
     restrictions = []
     if size > 20_000_000:
         restrictions.append("EXPORT_FILE_SIZE_LIMIT")

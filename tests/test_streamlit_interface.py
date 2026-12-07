@@ -362,6 +362,30 @@ def test_review_displays_evidence_record_and_eligibility(isolated_app, review_do
     assert [item["decision"] for item in review_download[-1]["review_decisions"]] == ["REJECT", "CLARIFY"]
 
 
+def test_model_add_record_discrepancy_preserves_approval_rules(isolated_app, monkeypatch, review_download):
+    fixture = isolated_app.parent / "samples/ai_demo_response.json"
+    response = json.loads(fixture.read_text(encoding="utf-8"))
+    response["proposals"][0]["suggested_action"] = "add_record"
+    upload = _upload("fictional-proposals.json", json.dumps(response).encode("utf-8"))
+    monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: (
+        upload if key == "proposal_upload" else None
+    ))
+
+    app = AppTest.from_file(str(isolated_app)).run()
+    review = app.tabs[2]
+    assert any("`add_record`" in item.value for item in review.markdown)
+    assert sum("matched an existing row" in item.value for item in review.warning) == 1
+    assert review_download[-1]["match_results"][0]["proposal"]["suggested_action"] == "add_record"
+    app.radio[0].set_value("APPROVE").run()
+    assert review_download[-1]["review_decisions"][0]["decision"] == "PENDING"
+    assert SNAPSHOT not in app.session_state
+
+    app.checkbox[0].set_value(True).run()
+    [change] = review_download[-1]["review_decisions"][0]["approved_changes"]
+    assert change["target_ref"] == "'Expenses'!E8"
+    assert change["new_value"] == "2026-11-21"
+
+
 def test_conflict_explains_blocked_approval_and_keeps_report_pending(isolated_app, monkeypatch, review_download):
     samples = isolated_app.parent / "samples"
     book = load_workbook(samples / "sheetwise_messy_sample.xlsx")

@@ -193,12 +193,16 @@ def test_image_metadata_separates_stored_files_from_placements(tmp_path, monkeyp
     objects = report["embedded_objects"]
     assert objects["stored_image_media_entries"] == 1
     assert objects["identifiable_embedded_image_placements"] == 3
+    media_id = "media-" + sha256(b"xl/media/image1.png").hexdigest()
     assert objects["image_placements_by_worksheet"] == [{
         "worksheet_index": 1, "placement_count": 3,
         "placements": [
-            {"anchor_type": "one_cell", "from_cell": {"row": 4, "column": 2}},
-            {"anchor_type": "two_cell", "from_cell": {"row": 4, "column": 2}, "to_cell": {"row": 9, "column": 6}},
-            {"anchor_type": "absolute", "position_emu": {"x": 100, "y": 200}},
+            {"anchor_type": "one_cell", "from_cell": {"row": 4, "column": 2},
+             "placement_id": "sheet-1-drawing-1-anchor-1-picture-1", "media_id": media_id},
+            {"anchor_type": "two_cell", "from_cell": {"row": 4, "column": 2}, "to_cell": {"row": 9, "column": 6},
+             "placement_id": "sheet-1-drawing-1-anchor-2-picture-1", "media_id": media_id},
+            {"anchor_type": "absolute", "position_emu": {"x": 100, "y": 200},
+             "placement_id": "sheet-1-drawing-1-anchor-3-picture-1", "media_id": media_id},
         ],
     }]
     assert objects["image_placement_inspection"] == "STANDARD_DRAWING_ANCHORS_CHECKED"

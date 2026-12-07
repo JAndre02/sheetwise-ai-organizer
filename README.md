@@ -4,7 +4,7 @@
 
 SheetWise analyzes a deliberately messy Excel workbook, detects rule-based data issues, interprets selected free-form notes, matches proposed information to existing records, and lets a reviewer approve safe corrections. Approved changes are written to **a new workbook**, with an audit report and a second validation pass.
 
-The bundled workbook and proposal fixture were created for the academic demonstration using fictional data. The default workflow runs offline.
+Both bundled workbooks and their response fixtures were created for the academic demonstration using fictional data. The default workflows run offline.
 
 ## What the prototype demonstrates
 
@@ -47,6 +47,10 @@ Gemini can interpret selected notes. Python validates the workbook independently
 | **6.2 — Core reliability** | `review_report.py`, `cell_updates.py`, `output_paths.py`, snapshot tests | Revalidates review claims, guards CLI paths, and checks snapshot invalidation. |
 | **6.3 — Interface and AI fallback** | `app.py`, `proposal_loading.py` | Reports proposal sources and rejected files, filters findings, and explains review and export results. |
 | **6.4 — Academic release verification** | Clean-install, browser, and test verification | Verified the offline demo and downloaded workbook/audit pair, aligned workbook upload guidance with the 20 MB inspection limit, and documented release limitations. |
+| **6.5A–D — Workbook compatibility** | `workbook_compatibility.py`, preflight, and the image inventory | Checks layout and rule coverage, reports known structural export restrictions, and identifies drawing placements without opening image contents. |
+| **6.5E–F — Controlled inference experiments** | Text inference, `image_extractor.py`, `document_interpreter.py`, and `gemini_vision.py` | Verified one live text inference and one live image inference on the fictional fixtures. Document comparison stays separate from the Excel correction pipeline. |
+| **6.6A — Document Evidence interface** | `document_evidence.py` and `document_evidence_ui.py` | Reviews the bundled letter offline or from a compatible saved report, verifies provenance, recomputes comparisons, and records session-scoped visual review. |
+| **6.6B — Final academic release verification** | Local verification and Ubuntu CI configuration | Checks the clean installation, offline demos, controlled review and export, and release dependencies. |
 
 ## Verified demonstration results
 
@@ -55,6 +59,7 @@ The bundled fictional demonstration yielded:
 | Measurement | Observed result |
 | --- | ---: |
 | Worksheets in sample | 5 |
+| Structural schema compatibility | `COMPATIBLE` |
 | Initial deterministic findings | 21 |
 | AI proposals examined | 2 |
 | Human-approved cell updates | 2 |
@@ -66,6 +71,17 @@ The browser export filled `Expenses!E8` with the native Excel date `2026-11-21` 
 
 These results apply to the bundled fictional dataset. The automated test also checks the other cell values, worksheet names, formulas, supported worksheet structures, and recalculation flags. Desktop Excel 16.0 recalculated all six Overview formulas in a read-only check. The source and downloaded workbook hashes stayed unchanged during that check.
 
+### Recorded Gemini experiments
+
+Both experiments used `gemini-3.5-flash-lite` with Gemini SDK `3.6.1`. Each experiment made one request and received HTTP 200. The final release verification uses offline fixtures and mocked requests.
+
+| Experiment | Input | Latency | Input tokens | Output tokens | Total tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Text interpretation | Two fictional notes | 1.028 s | 174 | 164 | 338 |
+| Image interpretation | One fictional supporting letter | 2.196 s | 1,257 | 232 | 1,489 |
+
+Reasoning-token usage was unreported for both experiments. The text response produced two structurally valid proposals with matching evidence. One suggested adding a record where SheetWise matched an existing row. Correction eligibility and identity confirmation still followed deterministic rules. The image response produced **six exact field matches out of seven**. Its returned document type, `fictional_supporting_letter`, was semantically consistent with the expected `supporting_letter` and counted as an exact label mismatch. The Streamlit panel displays the canonical type alongside the original value. The experiment’s scoring remains unchanged.
+
 ## Repository structure
 
 ```text
@@ -74,11 +90,14 @@ sheetwise-ai-organizer/
 ├── config/
 │   └── generic_schema.json
 ├── samples/
-│   ├── sheetwise_messy_sample.xlsx
-│   └── ai_demo_response.json
+│   ├── sheetwise_messy_sample.xlsx and ai_demo_response.json
+│   └── sheetwise_image_demo.xlsx and image_demo_response.json
 ├── scripts/
 │   ├── run_ai_demo.py
-│   └── export_review.py
+│   ├── export_review.py
+│   ├── inspect_workbook_compatibility.py
+│   ├── generate_image_fixture.py
+│   └── run_image_demo.py
 ├── src/sheetwise/
 │   ├── excel_reader.py
 │   ├── validation.py
@@ -89,6 +108,11 @@ sheetwise-ai-organizer/
 │   ├── review_report.py
 │   ├── excel_writer.py
 │   ├── output_paths.py
+│   ├── workbook_compatibility.py
+│   ├── image_extractor.py
+│   ├── document_interpreter.py
+│   ├── document_evidence.py and document_evidence_ui.py
+│   ├── gemini_vision.py
 │   └── __main__.py
 ├── tests/
 ├── pyproject.toml
@@ -101,8 +125,8 @@ The `results/` directory is used locally for generated reports, cached AI respon
 
 ## Requirements and installation
 
-- Use Python 3.11 to match the Ubuntu GitHub Actions workflow, or Python 3.14.7 for the verified Windows setup. The base package declares Python 3.10 as its minimum. The Streamlit and Gemini versions installed during release verification require Python 3.11 or newer.
-- SheetWise uses `openpyxl` and `pydantic` for the core workflow. The `dev` extra installs `pytest`, `ui` installs Streamlit, and `ai` installs the Gemini client and `python-dotenv`.
+- The Ubuntu GitHub Actions workflow uses Python 3.11. The local final release check uses Python 3.14.7 on Windows. The base package declares Python 3.10 as its minimum, and the UI and AI extras can require a newer Python.
+- SheetWise uses `openpyxl` and `pydantic` for the core workflow. The `dev` extra installs `pytest`, `ui` installs Streamlit, and `ai` installs the Gemini client, `python-dotenv`, and the HTTPX transport used by the guarded vision call and SDK-backed tests.
 - Use a terminal and web browser for the offline workflow. An API key is required only when requesting live Gemini inference.
 
 From the repository root, on Windows PowerShell:
@@ -110,10 +134,11 @@ From the repository root, on Windows PowerShell:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,ai,ui]"
+python -m pip install -e ".[dev,ui,ai]" "google-genai==3.6.1"
+python -m pip check
 ```
 
-On macOS or Linux, activate the virtual environment with `source .venv/bin/activate`. Install `.[dev,ui]` to run the offline demo and full test suite with the optional Gemini packages omitted.
+On macOS or Linux, activate the virtual environment with `source .venv/bin/activate`. The `.[dev,ui]` extras are enough for the offline demos. Use the full installation above for release testing so the Gemini transport mocks also run without credentials.
 
 ### Optional Gemini configuration
 
@@ -126,7 +151,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 
 Use a model available to your Gemini API account.
 
-Keep `.env` private and outside Git. The public `.env.example` uses a credential placeholder.
+Keep `.env` private and outside Git. Use placeholders only in the public `.env.example` template.
 
 ## How to reproduce the checkpoint
 
@@ -201,12 +226,12 @@ The reviewer remains responsible for assessing the proposed values and identity.
 ### Step 5 — Run automated tests
 
 ```powershell
-python -m pytest -q
+python -m pytest -q -rs
 ```
 
-The tests cover extraction, deterministic validation, classification output, record matching, approval rules, export protections, and stabilization behavior.
+Tests cover extraction, deterministic validation, mocked Gemini text and vision requests, preflight, saved evidence loading, visual review, and guarded Excel export. The Ubuntu CI job installs the development, UI, and AI extras, checks the installed SDK and dependencies, and runs the offline suite with skip reasons visible.
 
-The release check in a clean Windows environment recorded **115 passed, 0 failed, and 1 skipped**. Windows denied permission to create the symbolic link used by one CLI regression. The Ubuntu CI workflow installs `.[dev,ui]` and is the intended environment for that check. The suite runs offline.
+The final clean Windows run on Python 3.14.7 recorded **241 passed, 0 failed, and 1 skipped** after **153 targeted tests** passed. The verified environment used Streamlit 1.68.0, openpyxl 3.1.5, Pydantic 2.14.4, Pillow 13.0.0, pytest 9.2.0, and HTTPX 0.29.0. Dependency checks passed and both demos ran without credentials. Windows denied permission to create the regression symlink. The final Ubuntu Python 3.11 CI run is pending.
 
 If Windows denies access to the default pytest temporary folder, use a fresh test directory under `results/`.
 
@@ -259,9 +284,40 @@ Observed dimensions use stored cell coordinates and merged ranges. Cache counts 
 
 Inspection is bounded to 64 MB on disk, 256 MB of declared expanded ZIP size, 16 MB per inspected XML part, 4,096 package entries, 128 sheets, and 500,000 cell records. Rule coverage has a separate workload limit and can be unavailable even when the layout is recognized. The image report lists up to 10,000 placements and marks any truncated inventory incomplete. A size or inspection failure produces a sanitized diagnostic when possible. Files too large to hash have unverified integrity.
 
+## Offline embedded-document demonstration
+
+The image demonstration uses a separate fictional workbook with a decorative logo on **Overview** and a supporting letter on **Leave Records**. The CLI inventories both placements, then reads only the designated letter at `G4` from the verified bundled workbook. It uses the checked-in response fixture and makes zero model requests. Pillow is available through the existing UI extra.
+
+To use the Streamlit demonstration, run `python -m streamlit run app.py`. Open **Document Evidence — Experimental** and turn on **Open fictional document demonstration**. The panel uses the bundled image workbook independently of the main workbook uploader. It previews the letter and compares the structured fields with the bundled worksheet record. An optional JSON upload accepts a compatible saved Gemini vision evidence report. SheetWise matches the workbook, image, and placement provenance and recomputes the comparison. An unsigned report cannot authenticate its claimed inference origin. The panel runs offline.
+
+The supported canonical document type is `supporting_letter`. The exact aliases `fictional_supporting_letter`, `medical_leave_supporting_letter`, and `supporting_medical_leave_letter` display that canonical label alongside the original value. Other labels remain unsupported and visible as returned. This presentation leaves the historical vision experiment at six exact matches out of seven, with the document-type label mismatch preserved.
+
+Open **Visual review**, compare each field and its excerpt with the letter, select a decision for all seven fields, then choose **Record visual review**. Disputed or unreadable fields remain recorded as exceptions. The session review resets when the interpretation or its source changes. Reviewer identity is unauthenticated. The document review is independent of Excel correction approval and export.
+
+From the repository root in PowerShell:
+
+```powershell
+$run = [guid]::NewGuid().ToString('N')
+python scripts/run_image_demo.py --output "results/image-demo-$run.json"
+```
+
+Optional fixture regeneration writes a separate workbook for inspection. The demo CLI accepts the exact bundled workbook hash. Generated archive bytes can vary by Pillow, openpyxl, or compression version.
+
+```powershell
+python scripts/generate_image_fixture.py --output "results/recreated-image-demo-$run.xlsx"
+```
+
+The extractor accepts an explicit worksheet drawing placement from preflight and the corresponding workbook SHA-256. The supported formats are single-frame PNG and JPEG with a matching package MIME type. Each selected image is limited to 5 MB, 4,096 pixels per edge, and 8 million pixels. Package limits from preflight also apply. The JSON includes anonymous placement and media identifiers, the workbook and image hashes, and image dimensions. Grouped drawings, VML, external images, and some in-cell images are outside extraction support.
+
+The fictional letter omits an issue date and states three days for November 10–12, 2026. The workbook lists five days for Alex Example (`DEMO-001`). The report records the two-day discrepancy and stores the calculated inclusive calendar span separately from the stated duration. The fixture comparison checks against values established when the fictional letter was authored. All excerpts still require human visual verification. The report is read-only and cannot provide approved changes to Excel export.
+
+An explicitly authorized Gemini verification uses `--live` with a new `--output` under `results/` and the same optional Gemini configuration as the text demo. The request is limited to the verified fictional letter, extraction instructions, and the response schema. The transport permits one request for the report and writes a receipt before dispatch. SDK retries, redirects, automatic continuation, and function follow-ups are disabled. The live report preserves the provider response and model text when available, records token usage when the service reports it, and keeps the comparison pending visual verification. The offline command above remains the default and works without the AI extra.
+
 ## Limitations and future improvements
 
 The demo assumes a configured workbook layout and uses selected text notes. Complex drawings, images, embedded objects, macros, external links, and certain advanced Excel features are outside the supported export scope.
+
+Document Evidence is a read-only exercise on the bundled fictional letter. Visual review records what a reviewer reports seeing. Medical-document authentication, leave authorization, image-derived corrections, and safe reconstruction of arbitrary complex Excel workbooks are outside the academic release scope.
 
 Review JSON records a decision and is unsigned. It cannot authenticate a reviewer. Evidence checks establish that a quote occurs in the source, and the reviewer must assess the interpretation and record identity. The exporter preserves formula expressions and requests recalculation in a compatible spreadsheet application. Actual formula evaluation happens in that application.
 

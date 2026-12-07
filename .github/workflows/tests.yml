@@ -13,6 +13,10 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install package
-        run: pip install -e '.[dev,ui]'
-      - name: Run tests
-        run: pytest -q
+        run: python -m pip install -e '.[dev,ui,ai]' 'google-genai==3.6.1'
+      - name: Verify dependencies
+        run: |
+          python -m pip check
+          python -c "from importlib.metadata import version; from google import genai; import dotenv, httpx; sdk = version('google-genai'); print('google-genai', sdk); assert sdk == '3.6.1'"
+      - name: Run offline tests
+        run: python -m pytest -q -rs

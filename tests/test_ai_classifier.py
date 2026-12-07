@@ -11,6 +11,7 @@ import pytest
 
 from sheetwise.ai_classifier import (
     SourceNote,
+    call_gemini,
     collect_notes,
     make_prompt,
     validate_response,
@@ -27,6 +28,43 @@ SAMPLE = (
 FIXTURE = (
     ROOT / "samples" / "ai_demo_response.json"
 )
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_gemini_text_with_mock_transport(monkeypatch, status):
+    httpx = pytest.importorskip("httpx")
+    genai = pytest.importorskip("google.genai")
+    from google.genai.errors import APIError
+
+    notes = collect_notes(extract_workbook(SAMPLE))
+    fixture = FIXTURE.read_text(encoding="utf-8")
+    calls = []
+    real_client = genai.Client
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        if status != 200:
+            return httpx.Response(status, json={"error": {"code": status, "message": "Mock quota response"}})
+        return httpx.Response(status, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": fixture}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 8},
+        })
+
+    def mocked_client(*, api_key, http_options):
+        options = http_options.model_copy(update={"httpx_client": httpx.Client(transport=httpx.MockTransport(respond))})
+        return real_client(vertexai=False, api_key=api_key, http_options=options)
+
+    monkeypatch.setattr(genai, "Client", mocked_client)
+    if status == 200:
+        raw, usage = call_gemini(notes, api_key="fictional-mock-key")
+        assert len(validate_response(raw, notes).proposals) == 2
+        assert usage == {"input_tokens": 12, "output_tokens": 8}
+    else:
+        with pytest.raises(APIError) as failure:
+            call_gemini(notes, api_key="fictional-mock-key")
+        assert failure.value.code == status
+    [request] = calls
+    assert request["contents"] == [{"role": "user", "parts": [{"text": make_prompt(notes)}]}]
 
 
 def test_selects_only_two_notes_by_default():

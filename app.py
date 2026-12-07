@@ -10,6 +10,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from sheetwise.document_evidence_ui import render_document_evidence
 from sheetwise.excel_reader import extract_workbook_bytes
 from sheetwise.record_matching import (
     build_review_entry,
@@ -356,6 +357,11 @@ def _render_proposal(match, scope):
         st.caption("Evidence source")
         st.text(match.source_ref)
         if match.proposal is not None:
+            model_action = match.proposal.suggested_action
+            st.write(f"**Model-suggested action** · `{model_action}`")
+            if model_action == "add_record" and match.status in {"EXACT", "REVIEW_IDENTITY"}:
+                st.warning("The model suggested a new record. SheetWise matched an existing row. "
+                           "Only eligible empty-cell changes on that row can be approved.")
             st.caption("Evidence quote")
             st.code(match.proposal.evidence_quote, language=None, wrap_lines=True)
 
@@ -540,6 +546,7 @@ def main():
         st.session_state.pop(PREFLIGHT_KEY, None)
         _clear_workbook_review()
         st.error(f"The workbook exceeds the {WORKBOOK_LIMIT_MB} MB limit.")
+        render_document_evidence(ROOT, SCHEMA)
         st.stop()
 
     try:
@@ -553,6 +560,7 @@ def main():
         st.session_state.pop(PREFLIGHT_KEY, None)
         _clear_workbook_review()
         st.error("The workbook could not be read.")
+        render_document_evidence(ROOT, SCHEMA)
         st.stop()
 
     try:
@@ -563,6 +571,7 @@ def main():
     cached = _get_preflight(original_bytes, schema_content, filename, uploaded is not None)
     preflight = cached["report"]
     render_preflight(preflight)
+    render_document_evidence(ROOT, SCHEMA)
     block = _validation_block(preflight)
     if block:
         _clear_workbook_review()

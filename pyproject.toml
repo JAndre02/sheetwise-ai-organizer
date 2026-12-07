@@ -16,6 +16,7 @@ dependencies = [
 dev = ["pytest>=8,<10"]
 ai = [
     "google-genai>=1.15",
+    "httpx>=0.28.1,<1",
     "python-dotenv>=1.0"
 ]
 ui = [
