@@ -136,6 +136,8 @@ def validate_workbook(
 ) -> ValidationReport:
     """Apply deterministic validation rules to extracted workbook data.
 
+    Evaluating rules does not establish workbook-level compatibility. Callers
+    presenting completed validation should first check the processing policy.
     Excel formulas are not calculated. Overview counts are independently
     computed from the extracted worksheet values.
     """

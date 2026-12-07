@@ -22,7 +22,12 @@ from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format, is_timedelt
 from openpyxl.utils.cell import column_index_from_string, range_boundaries
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
-from .excel_writer import _UNSUPPORTED as EXPORT_UNSUPPORTED_PARTS
+from .workbook_limits import (
+    EXPORT_UNSUPPORTED_PARTS,
+    MAX_PROCESSING_FILE_BYTES,
+    MAX_PROCESSING_PACKAGE_BYTES,
+    MAX_PROCESSING_WORKSHEET_AREA,
+)
 
 
 MAX_FILE_BYTES = 64_000_000
@@ -886,9 +891,9 @@ def _inspect_package(
     summaries = [sheet.summary for sheet in sheets.values()]
     objects = _embedded_objects(package, list(sheets.values()), other_sheets, image_sources)
     restrictions = []
-    if size > 20_000_000:
+    if size > MAX_PROCESSING_FILE_BYTES:
         restrictions.append("EXPORT_FILE_SIZE_LIMIT")
-    if package.expanded_size > 100_000_000:
+    if package.expanded_size > MAX_PROCESSING_PACKAGE_BYTES:
         restrictions.append("EXPORT_PACKAGE_SIZE_LIMIT")
     if "xl/workbook.xml" not in package.members or ns == "{" + _STRICT_MAIN + "}":
         restrictions.append("WORKBOOK_LAYOUT_OUTSIDE_EXPORT_SUPPORT")
@@ -899,7 +904,8 @@ def _inspect_package(
             or any(link.kind in {"externallink", "externallinkpath"}
                    for group in package.relationships.values() for link in group.values())):
         restrictions.append("UNSUPPORTED_PACKAGE_FEATURES")
-    if any(item["observed_dimensions"]["max_row"] * item["observed_dimensions"]["max_column"] > 150_000
+    if any(item["observed_dimensions"]["max_row"] * item["observed_dimensions"]["max_column"]
+           > MAX_PROCESSING_WORKSHEET_AREA
            for item in summaries):
         restrictions.append("EXPORT_WORKSHEET_AREA_LIMIT")
     if any(item["protected"] for item in summaries):

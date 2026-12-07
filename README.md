@@ -109,6 +109,7 @@ sheetwise-ai-organizer/
 │   ├── excel_writer.py
 │   ├── output_paths.py
 │   ├── workbook_compatibility.py
+│   ├── processing_policy.py and workbook_limits.py
 │   ├── image_extractor.py
 │   ├── document_interpreter.py
 │   ├── document_evidence.py and document_evidence_ui.py
@@ -161,9 +162,9 @@ Keep `.env` private and outside Git. Use placeholders only in the public `.env.e
 python -m sheetwise samples/sheetwise_messy_sample.xlsx --validate --schema config/generic_schema.json --output results/validation.json
 ```
 
-This extracts workbook information and generates deterministic findings with original Excel source references.
+The CLI checks workbook structure and candidate rule coverage before extracting cells for validation. It inspects and validates the same workbook and schema bytes. If preflight blocks validation, the command exits with a reason and leaves the JSON output untouched. A structurally compatible workbook can still have deterministic findings. Sheet protection alone permits validation and blocks correction approval and export.
 
-No Gemini requests are made.
+Omit `--validate` to extract cells, formulas, and comments without making a data quality assessment. Use the structural diagnostic CLI below for a read-only overview without cell values. All of these commands run offline.
 
 ### Step 2 — Run AI interpretation
 
@@ -181,7 +182,7 @@ For optional live Gemini classification:
 python scripts/run_ai_demo.py --live
 ```
 
-Live mode uses a cache when a valid response is available. An uncached or explicitly refreshed request sends selected fictional notes to Gemini. The resulting JSON is saved locally for later review.
+Live mode checks the SHA-256 of the bundled fictional workbook before selecting notes or consulting the cache. The required digest is `c193c0b70a359bd84e2d91447d3c735f2d5e4a9cc102e53f03219dadec649bb7`. A changed workbook is rejected even when a cache exists or `--refresh` is supplied. Live text mode requires explicit opt-in and configures SDK retry limits. The transport-level request budget applies to the vision demo only. An uncached or refreshed text run sends selected fictional notes to Gemini and saves the validated JSON locally for review.
 
 Automated tests and the offline demonstration require **zero Gemini API calls**.
 
@@ -195,7 +196,7 @@ The Streamlit application has four tabs for workbook overview, deterministic val
 
 For the bundled demonstration, leave the workbook uploader empty to load the fictional sample. Workbook inspection enforces a 20 MB limit. Older Streamlit versions can display a larger server transport limit in the upload control.
 
-For the bundled workbook, the interface checks any saved local response before using the offline fixture. Workbook uploads use explicitly uploaded proposals. The overview identifies the active source and any rejected file. It reports deterministic-only mode when no usable proposals are present, and the findings remain available in the UI and review-report download.
+The text proposal JSON limit is 1 MB (1,000,000 bytes) per uploaded, saved, or bundled response. Without an explicit upload, the bundled workbook can use the offline fixture if the saved response is missing or rejected. A rejected explicit upload leaves the workbook in deterministic-only mode. The overview identifies the active source and explains rejections. Changing or rejecting a proposal source clears obsolete approvals and the prepared export. Findings remain available in the UI and review-report download for eligible workbooks.
 
 ### Step 4 — Review and export corrections
 
@@ -231,7 +232,14 @@ python -m pytest -q -rs
 
 Tests cover extraction, deterministic validation, mocked Gemini text and vision requests, preflight, saved evidence loading, visual review, and guarded Excel export. The Ubuntu CI job installs the development, UI, and AI extras, checks the installed SDK and dependencies, and runs the offline suite with skip reasons visible.
 
-The final clean Windows run on Python 3.14.7 recorded **241 passed, 0 failed, and 1 skipped** after **153 targeted tests** passed. The verified environment used Streamlit 1.68.0, openpyxl 3.1.5, Pydantic 2.14.4, Pillow 13.0.0, pytest 9.2.0, and HTTPX 0.29.0. Dependency checks passed and both demos ran without credentials. Windows denied permission to create the regression symlink. The final Ubuntu Python 3.11 CI run is pending.
+The reviewed academic release (`fe3c587`) had these pre-maintenance results.
+
+- Clean Windows on Python 3.14.7 reported **241 passed, 0 failed, and 1 skipped** after **153 targeted tests** passed. Windows collected an additional case-insensitive path-alias test. The skip occurred because Windows denied permission to create a symbolic link.
+- Ubuntu on Python 3.11 reported **241 passed, 0 failed, and 0 skipped** in **24.68 seconds** on the feature branch. [Feature-branch CI](https://github.com/JAndre02/sheetwise-ai-organizer/actions/runs/47720910159)
+- The workflow on `main` succeeded. Its exact pytest summary has not been independently inspected. [Main CI](https://github.com/JAndre02/sheetwise-ai-organizer/actions/runs/47722130990)
+- The symbolic-link regression passed in the independent Linux check.
+
+Phase 6.7 maintenance verification on Windows with Python 3.14.7 and `google-genai` 3.6.1 recorded **268 passed, 0 failed, and 1 skipped**. The focused run passed 131 tests, including all 29 cases in the Gemini text and vision test modules. Windows skipped the symbolic-link regression because of filesystem permissions. Ubuntu CI for the maintenance patch is pending.
 
 If Windows denies access to the default pytest temporary folder, use a fresh test directory under `results/`.
 
@@ -259,7 +267,7 @@ The prototype incorporates the following safeguards:
 
 Open **Workbook Preflight** in Streamlit to inspect a workbook before deterministic validation. The panel shows extraction, worksheet and formula counts, comments, schema structure, candidate rule coverage, embedded objects, and structural export restrictions. The existing 20 MB upload limit applies. Streamlit keeps the current inspection in the browser session's server-side state and clears previous approvals and the export snapshot when the workbook changes.
 
-On recognized layouts with applicable checks, deterministic findings remain separate from preflight. The bundled workbook is structurally compatible and still produces 21 findings. Partial, unsupported, indeterminate, and zero-coverage workbooks stay in inspection mode. A workbook with only sheet protection can still receive deterministic validation. Complex package features that could require loading embedded contents stay in preflight. A structural export restriction blocks correction approval and corrected downloads.
+On recognized layouts with applicable checks, deterministic findings remain separate from preflight. The bundled workbook is structurally compatible and still produces 21 findings. Streamlit, CLI validation, and the Excel exporter use the same processing policy. Partial, unsupported, indeterminate, and zero-coverage workbooks stay in inspection mode. The policy also checks package restrictions, indeterminate export assessments, and the combined worksheet area. The exporter independently checks the source bytes and active schema before reconstructing the workbook.
 
 From the repository root, run the structural diagnostic on a local `.xlsx` file. The default schema is `config/generic_schema.json`. Pass `--schema` for a different local schema, or omit `--output` to print the JSON.
 

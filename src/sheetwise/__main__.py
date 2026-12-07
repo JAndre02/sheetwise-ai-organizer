@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 import sys
 
-from .excel_reader import extract_workbook
+from .excel_reader import extract_workbook, extract_workbook_bytes, read_workbook_bytes
 from .output_paths import check_output_paths
-from .validation import load_schema, validate_workbook
+from .processing_policy import processing_policy
+from .validation import validate_workbook
+from .workbook_compatibility import MAX_SCHEMA_BYTES, inspect_workbook_compatibility_bytes
 
 
 def main() -> int:
@@ -34,7 +36,7 @@ def main() -> int:
     parser.add_argument(
         "--validate",
         action="store_true",
-        help="Run schema-based validation",
+        help="Run schema-based validation only when structural preflight permits it",
     )
 
     parser.add_argument(
@@ -56,7 +58,20 @@ def main() -> int:
             parser.error(str(exc))
 
     try:
-        extraction = extract_workbook(args.workbook)
+        if args.validate:
+            workbook_bytes = read_workbook_bytes(args.workbook)
+            try:
+                with args.schema.open("rb") as stream:
+                    schema_content = stream.read(MAX_SCHEMA_BYTES + 1)
+            except OSError:
+                schema_content = None
+            policy = processing_policy(inspect_workbook_compatibility_bytes(workbook_bytes, schema_content))
+            if policy.validation_block:
+                print(policy.validation_block, file=sys.stderr)
+                return 2
+            extraction = extract_workbook_bytes(workbook_bytes, filename=args.workbook.name)
+        else:
+            extraction = extract_workbook(args.workbook)
 
     except Exception as exc:
         print(
@@ -78,18 +93,10 @@ def main() -> int:
             f"{sheet.comment_count} comments"
         )
 
-    if extraction.warnings:
-        print("Uninspected content warnings:")
-
-        for warning in extraction.warnings:
-            print("  - " + warning)
-
-    result = extraction.to_dict()
-
     if args.validate:
 
         try:
-            schema = load_schema(args.schema)
+            schema = json.loads(schema_content)
             report = validate_workbook(extraction, schema)
 
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -111,6 +118,15 @@ def main() -> int:
                 f"{finding.rule_id}: "
                 f"{finding.source_refs[0]}"
             )
+        warnings = report.warnings
+    else:
+        result = extraction.to_dict()
+        warnings = extraction.warnings
+
+    if warnings:
+        print("Validation warnings:" if args.validate else "Uninspected content warnings:")
+        for warning in warnings:
+            print("  - " + warning)
 
     if args.output:
 

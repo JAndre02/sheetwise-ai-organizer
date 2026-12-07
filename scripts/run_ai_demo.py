@@ -18,8 +18,9 @@ from sheetwise.ai_classifier import (
     make_prompt,
     validate_response,
 )
-from sheetwise.excel_reader import extract_workbook
+from sheetwise.excel_reader import extract_workbook, extract_workbook_bytes, read_workbook_bytes
 from sheetwise.output_paths import check_output_paths
+from sheetwise.proposal_loading import read_proposal_bytes
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = (
     ROOT / "samples" / "sheetwise_messy_sample.xlsx"
 )
+LIVE_SAMPLE_SHA256 = "c193c0b70a359bd84e2d91447d3c735f2d5e4a9cc102e53f03219dadec649bb7"
 
 SCHEMA = ROOT / "config" / "generic_schema.json"
 
@@ -42,7 +44,7 @@ def main() -> None:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Explicitly permit one Gemini API call",
+        help="Allow a Gemini text request for the verified fictional workbook",
     )
 
     parser.add_argument(
@@ -73,8 +75,16 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
-    # Public synthetic workbook only.
-    extraction = extract_workbook(SAMPLE)
+    if args.live:
+        try:
+            workbook_bytes = read_workbook_bytes(SAMPLE)
+        except (OSError, ValueError):
+            parser.error("Live text mode could not read the approved fictional workbook.")
+        if hashlib.sha256(workbook_bytes).hexdigest() != LIVE_SAMPLE_SHA256:
+            parser.error("Live text mode requires the approved fictional workbook SHA-256.")
+        extraction = extract_workbook_bytes(workbook_bytes, filename=SAMPLE.name)
+    else:
+        extraction = extract_workbook(SAMPLE)
 
     schema = (
         json.loads(SCHEMA.read_text(encoding="utf-8"))
@@ -133,9 +143,12 @@ def main() -> None:
 
         if cache_path.exists() and not args.refresh:
 
-            raw = cache_path.read_text(
-                encoding="utf-8"
-            )
+            try:
+                raw = read_proposal_bytes(cache_path).decode("utf-8-sig")
+            except ValueError as error:
+                parser.error(str(error))
+            except OSError:
+                parser.error("The cached text response could not be read.")
 
             tokens = {
                 "input_tokens": None,
@@ -179,9 +192,12 @@ def main() -> None:
 
     else:
 
-        raw = FIXTURE.read_text(
-            encoding="utf-8"
-        )
+        try:
+            raw = read_proposal_bytes(FIXTURE).decode("utf-8-sig")
+        except ValueError as error:
+            parser.error(str(error))
+        except OSError:
+            parser.error("The offline text fixture could not be read.")
 
         print(
             "OFFLINE demonstration: "

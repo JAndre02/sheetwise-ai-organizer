@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
+from typing import BinaryIO
 
 from pydantic import ValidationError
 
@@ -13,6 +15,31 @@ SAVED_RESPONSE = "Saved local AI response"
 OFFLINE_FIXTURE = "Bundled offline demonstration fixture"
 UPLOADED_JSON = "Uploaded proposal JSON"
 DETERMINISTIC_ONLY = "Deterministic-only mode"
+MAX_PROPOSAL_BYTES = 1_000_000
+
+
+class ProposalSizeError(ValueError):
+    """A text proposal JSON input exceeds the size limit."""
+
+
+def read_proposal_bytes(candidate: Path | bytes | BinaryIO) -> bytes:
+    """Read at most the limit plus one byte from a local file or upload."""
+    if isinstance(candidate, Path):
+        details = candidate.stat()
+        if not S_ISREG(details.st_mode):
+            raise OSError("A regular proposal file is required.")
+        if details.st_size > MAX_PROPOSAL_BYTES:
+            raise ProposalSizeError("The proposal JSON exceeds the 1 MB limit.")
+        with candidate.open("rb") as stream:
+            content = stream.read(MAX_PROPOSAL_BYTES + 1)
+    elif isinstance(candidate, bytes):
+        content = candidate
+    else:
+        candidate.seek(0)
+        content = candidate.read(MAX_PROPOSAL_BYTES + 1)
+    if len(content) > MAX_PROPOSAL_BYTES:
+        raise ProposalSizeError("The proposal JSON exceeds the 1 MB limit.")
+    return content
 
 
 @dataclass(frozen=True)
@@ -25,7 +52,7 @@ class ProposalSelection:
 def load_proposals(
     extraction: WorkbookExtraction,
     *,
-    uploaded: bytes | None = None,
+    uploaded: bytes | BinaryIO | None = None,
     saved_response: Path | None = None,
     offline_fixture: Path | None = None,
 ) -> ProposalSelection:
@@ -39,7 +66,7 @@ def load_proposals(
         if candidate is None:
             continue
         try:
-            content = candidate.read_bytes() if isinstance(candidate, Path) else candidate
+            content = read_proposal_bytes(candidate)
             batch = ProposalBatch.model_validate_json(content.decode("utf-8-sig"))
             verify_workbook_evidence(batch, extraction)
         except FileNotFoundError:
@@ -52,6 +79,8 @@ def load_proposals(
             reason = "Use a UTF-8 encoded JSON file."
         except ValidationError:
             reason = "Check the proposal JSON and its required fields."
+        except ProposalSizeError as error:
+            reason = str(error)
         except ValueError:
             reason = "Check the proposal dates and quoted evidence against the selected workbook."
         else:

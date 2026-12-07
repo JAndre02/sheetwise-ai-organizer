@@ -18,6 +18,12 @@ from zipfile import BadZipFile, ZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from .workbook_limits import (
+    MAX_PROCESSING_FILE_BYTES,
+    MAX_PROCESSING_PACKAGE_BYTES,
+    MAX_PROCESSING_WORKSHEET_AREA,
+)
+
 
 @dataclass
 class ExtractedCell:
@@ -111,12 +117,30 @@ def _zip_warnings(zipped: ZipFile) -> list[str]:
     return warnings
 
 
+def read_workbook_bytes(
+    path: str | Path, *, max_file_bytes: int = MAX_PROCESSING_FILE_BYTES,
+) -> bytes:
+    """Read one bounded snapshot of a local .xlsx workbook."""
+    source = Path(path)
+    if source.suffix.lower() != ".xlsx":
+        raise ValueError("Only .xlsx workbooks are supported in the initial prototype")
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    if source.stat().st_size > max_file_bytes:
+        raise ValueError("Workbook exceeds configured maximum file size")
+    with source.open("rb") as stream:
+        data = stream.read(max_file_bytes + 1)
+    if len(data) > max_file_bytes:
+        raise ValueError("Workbook exceeds configured maximum file size")
+    return data
+
+
 def extract_workbook(
     path: str | Path,
     *,
-    max_file_bytes: int = 20_000_000,
-    max_uncompressed_bytes: int = 100_000_000,
-    max_worksheet_cells: int = 150_000,
+    max_file_bytes: int = MAX_PROCESSING_FILE_BYTES,
+    max_uncompressed_bytes: int = MAX_PROCESSING_PACKAGE_BYTES,
+    max_worksheet_cells: int = MAX_PROCESSING_WORKSHEET_AREA,
 ) -> WorkbookExtraction:
     """Extract populated cells/formulas/comments from a local synthetic .xlsx file.
 
@@ -129,15 +153,8 @@ def extract_workbook(
         BadZipFile / InvalidFileException: Corrupt or invalid workbook.
     """
     source = Path(path)
-    if source.suffix.lower() != ".xlsx":
-        raise ValueError("Only .xlsx workbooks are supported in the initial prototype")
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    if source.stat().st_size > max_file_bytes:
-        raise ValueError("Workbook exceeds configured maximum file size")
-
     return extract_workbook_bytes(
-        source.read_bytes(),
+        read_workbook_bytes(source, max_file_bytes=max_file_bytes),
         filename=source.name,
         max_file_bytes=max_file_bytes,
         max_uncompressed_bytes=max_uncompressed_bytes,
@@ -149,9 +166,9 @@ def extract_workbook_bytes(
     data: bytes,
     *,
     filename: str = "workbook.xlsx",
-    max_file_bytes: int = 20_000_000,
-    max_uncompressed_bytes: int = 100_000_000,
-    max_worksheet_cells: int = 150_000,
+    max_file_bytes: int = MAX_PROCESSING_FILE_BYTES,
+    max_uncompressed_bytes: int = MAX_PROCESSING_PACKAGE_BYTES,
+    max_worksheet_cells: int = MAX_PROCESSING_WORKSHEET_AREA,
 ) -> WorkbookExtraction:
     """Extract and hash the same immutable workbook bytes."""
     if len(data) > max_file_bytes:

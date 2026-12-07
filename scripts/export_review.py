@@ -9,6 +9,7 @@ import argparse
 import json
 from pathlib import Path
 
+from sheetwise.excel_reader import read_workbook_bytes
 from sheetwise.excel_writer import (
     export_approved_changes,
     revalidate_export,
@@ -63,7 +64,7 @@ def main() -> int:
         report = json.loads(args.review.read_text(encoding="utf-8"))
         schema = load_schema(args.schema)
         result = export_approved_changes(
-            args.workbook.read_bytes(),
+            read_workbook_bytes(args.workbook),
             report,
             schema,
         )

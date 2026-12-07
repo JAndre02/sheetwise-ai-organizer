@@ -10,7 +10,9 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from sheetwise.proposal_loading import DETERMINISTIC_ONLY, OFFLINE_FIXTURE, SAVED_RESPONSE, UPLOADED_JSON
+from sheetwise.proposal_loading import (
+    DETERMINISTIC_ONLY, MAX_PROPOSAL_BYTES, OFFLINE_FIXTURE, SAVED_RESPONSE, UPLOADED_JSON,
+)
 from test_streamlit_snapshot import EXPORT_DOWNLOADS, SNAPSHOT, isolated_app  # noqa: F401
 from test_workbook_compatibility import PNG_PIXEL
 
@@ -174,6 +176,54 @@ def test_switching_to_saved_proposals_retires_previous_approval_even_with_identi
     _assert_source(app, SAVED_RESPONSE)
     assert all(radio.value == "PENDING" for radio in app.radio)
     assert "phase5_export_snapshot" not in app.session_state
+    assert {button.proto.label for button in app.get("download_button")} == {"Download reviewed findings (JSON)"}
+
+
+@pytest.mark.parametrize(("rejected_source", "expected"), [
+    (UPLOADED_JSON, DETERMINISTIC_ONLY),
+    (SAVED_RESPONSE, OFFLINE_FIXTURE),
+    (OFFLINE_FIXTURE, DETERMINISTIC_ONLY),
+])
+def test_oversized_source_retires_existing_approvals_and_export(isolated_app, monkeypatch,
+                                                              rejected_source, expected):
+    samples = isolated_app.parent / "samples"
+    fixture = samples / "ai_demo_response.json"
+    original = fixture.read_bytes()
+    oversized = original.ljust(MAX_PROPOSAL_BYTES + 1, b" ")
+    saved = isolated_app.parent / "results" / "ai_proposals.json"
+    uploads = {}
+    app = AppTest.from_file(str(isolated_app)).run()
+    assert any(widget.proto.label == "Optional AI proposal JSON (1 MB maximum)"
+               for widget in app.get("file_uploader"))
+    if rejected_source == UPLOADED_JSON:
+        uploads["proposal_upload"] = _upload("response.json", original)
+        # Model older Streamlit versions, where the widget has no per-file cap.
+        monkeypatch.setattr(st, "file_uploader", lambda *args, key, **kwargs: uploads.get(key))
+        app.run()
+
+    app.checkbox[0].set_value(True)
+    app.radio[0].set_value("APPROVE").run()
+    assert SNAPSHOT in app.session_state
+    old_keys = {widget.key for widget in [*app.checkbox, *app.radio]}
+
+    if rejected_source == UPLOADED_JSON:
+        uploads["proposal_upload"] = _upload("response.json", oversized)
+    elif rejected_source == SAVED_RESPONSE:
+        # The active batch will still be the same offline fixture after rejection.
+        saved.parent.mkdir()
+        saved.write_bytes(oversized)
+    else:
+        fixture.write_bytes(oversized)
+    app.run()
+
+    _assert_source(app, expected)
+    assert _metrics(app)["Deterministic findings"] == "21"
+    assert any(rejected_source in warning.value and "exceeds the 1 MB limit" in warning.value
+               for warning in app.warning)
+    assert SNAPSHOT not in app.session_state
+    assert all(key not in app.session_state for key in old_keys)
+    assert all(not widget.value for widget in app.checkbox)
+    assert all(widget.value == "PENDING" for widget in app.radio)
     assert {button.proto.label for button in app.get("download_button")} == {"Download reviewed findings (JSON)"}
 
 

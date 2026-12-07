@@ -24,8 +24,16 @@ from openpyxl.workbook.properties import CalcProperties
 
 from .cell_updates import convert_proposed_value, is_empty_destination
 from .excel_reader import extract_workbook_bytes
+from .processing_policy import processing_policy
 from .review_report import verify_review_report
 from .validation import ValidationReport, validate_workbook
+from .workbook_compatibility import inspect_workbook_compatibility_bytes
+from .workbook_limits import (
+    EXPORT_UNSUPPORTED_PARTS,
+    MAX_PROCESSING_FILE_BYTES,
+    MAX_PROCESSING_PACKAGE_BYTES,
+    MAX_PROCESSING_WORKSHEET_AREA,
+)
 
 
 class ExportError(ValueError):
@@ -56,12 +64,6 @@ class ExportResult:
 
 
 _SOURCE_RE = re.compile(r"^'((?:[^']|'')+)'!([A-Z]{1,3}[1-9][0-9]*)(#comment)?$")
-_UNSUPPORTED = (
-    "xl/drawings/", "xl/media/", "xl/threadedComments/",
-    "xl/externalLinks/", "xl/embeddings/", "xl/pivotTables/",
-    "xl/slicerCaches/", "xl/slicers/", "xl/queryTables/",
-    "xl/activeX/", "xl/charts/", "xl/vbaProject.bin",
-)
 
 
 def _parse_ref(ref: Any) -> tuple[str, str, bool]:
@@ -72,14 +74,14 @@ def _parse_ref(ref: Any) -> tuple[str, str, bool]:
 
 
 def _guard_package(data: bytes) -> None:
-    if not isinstance(data, bytes) or not data or len(data) > 20_000_000:
+    if not isinstance(data, bytes) or not data or len(data) > MAX_PROCESSING_FILE_BYTES:
         raise ExportError("An .xlsx file under 20 MB is required")
     try:
         with ZipFile(BytesIO(data)) as archive:
-            if sum(x.file_size for x in archive.infolist()) > 100_000_000:
+            if sum(x.file_size for x in archive.infolist()) > MAX_PROCESSING_PACKAGE_BYTES:
                 raise ExportError("Workbook has excessive uncompressed size")
             for item in archive.namelist():
-                if item.startswith(_UNSUPPORTED) or item == "xl/connections.xml":
+                if item.startswith(EXPORT_UNSUPPORTED_PARTS) or item == "xl/connections.xml":
                     raise ExportError(
                         f"Unsupported workbook feature ({item}); export disabled "
                         "to avoid losing embedded content"
@@ -131,20 +133,29 @@ def export_approved_changes(
 ) -> ExportResult:
     """Apply an allowlisted subset of approved changes to a new workbook in memory.
 
-    Reject stale hashes, unsupported Excel objects, occupied/formula/merged cells,
-    ambiguous identities, forged destinations, and duplicate target writes.
+    Require compatible structure and reject stale hashes, unsupported Excel
+    objects, occupied/formula/merged cells, ambiguous identities, forged
+    destinations, and duplicate target writes.
     """
     _guard_package(workbook_bytes)
     try:
+        schema_content = json.dumps(schema).encode("utf-8")
+        preflight = inspect_workbook_compatibility_bytes(workbook_bytes, schema_content)
+        policy = processing_policy(preflight)
+        if policy.correction_block:
+            raise ExportError(policy.correction_block)
+        schema = json.loads(schema_content)
         extraction = extract_workbook_bytes(workbook_bytes)
         verified = verify_review_report(review_report, extraction, schema)
+    except ExportError:
+        raise
     except (ValueError, KeyError, TypeError, BadZipFile, InvalidFileException) as error:
         raise ExportError(str(error)) from error
 
     wb = load_workbook(BytesIO(workbook_bytes), data_only=False, keep_links=False)
     try:
         for sheet in wb.worksheets:
-            if sheet.max_row * sheet.max_column > 150_000:
+            if sheet.max_row * sheet.max_column > MAX_PROCESSING_WORKSHEET_AREA:
                 raise ExportError("Worksheet exceeds safe export size")
         formulas_before = _formula_map(wb)
         structure_before = _structure(wb)

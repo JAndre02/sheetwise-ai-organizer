@@ -16,7 +16,8 @@ from sheetwise.record_matching import (
     build_review_entry,
     match_proposals,
 )
-from sheetwise.proposal_loading import load_proposals
+from sheetwise.processing_policy import processing_policy
+from sheetwise.proposal_loading import MAX_PROPOSAL_BYTES, load_proposals
 from sheetwise.validation import validate_workbook
 from sheetwise.excel_writer import (
     ExportError,
@@ -24,7 +25,6 @@ from sheetwise.excel_writer import (
     revalidate_export,
 )
 from sheetwise.workbook_compatibility import (
-    MAX_CELLS,
     MAX_SCHEMA_BYTES,
     inspect_workbook_compatibility_bytes,
 )
@@ -38,7 +38,9 @@ OFFLINE_AI = ROOT / "samples" / "ai_demo_response.json"
 SAVED_RESPONSE = ROOT / "results" / "ai_proposals.json"
 SNAPSHOT_KEY = "phase5_export_snapshot"
 PREFLIGHT_KEY = "workbook_preflight"
+REVIEW_SCOPE_KEY = "workbook_review_scope"
 WORKBOOK_LIMIT_MB = 20
+PROPOSAL_LIMIT_MB = MAX_PROPOSAL_BYTES // 1_000_000
 
 MATCH_LABELS = {
     "EXACT": "Unique full-name match",
@@ -158,6 +160,7 @@ def _scope_id(*inputs):
 
 def _clear_workbook_review():
     st.session_state.pop(SNAPSHOT_KEY, None)
+    st.session_state.pop(REVIEW_SCOPE_KEY, None)
     for key in list(st.session_state):
         if key.startswith(("confirm_", "decision_")):
             del st.session_state[key]
@@ -256,27 +259,6 @@ def render_preflight(report):
         st.caption("Formula results come from the saved cache, where empty values can be ambiguous. "
                    "Image inspection uses metadata only. Legacy drawings, shape fills, and some in-cell images "
                    "can leave the inventory incomplete.")
-
-
-def _validation_block(report):
-    schema = report["schema_compatibility"]
-    if schema["state"] != "COMPATIBLE":
-        return ("Inspection only. The configured validation rules cannot establish data quality "
-                "for this workbook's layout. Correction approval and export are unavailable.")
-    coverage = schema.get("applicable_rule_coverage")
-    if not coverage:
-        return "Inspection only. Candidate rule coverage is unavailable, so data quality cannot be assessed."
-    if not coverage["total_candidate_checks"]:
-        return "Inspection only. No applicable validation checks were identified, so data quality cannot be assessed."
-    export = report["export_compatibility"]
-    if export["state"] == "INDETERMINATE" or set(export["restrictions"]) - {"PROTECTED_DESTINATION_WORKSHEET"}:
-        return "Inspection only. Detected package features or limits prevent safe deterministic processing."
-    # The normal extractor visits the dense grid. Bound its combined area across sheets.
-    area = sum(sheet["observed_dimensions"]["max_row"] * sheet["observed_dimensions"]["max_column"]
-               for sheet in report["worksheets"]["details"])
-    if area > MAX_CELLS:
-        return "Inspection only. The combined worksheet area exceeds the deterministic processing limit."
-    return None
 
 
 def _finding_table(findings):
@@ -530,16 +512,22 @@ def main():
     with st.sidebar:
         st.header("Input files")
         # Older Streamlit versions use the server-wide transport limit in the widget.
-        upload_options = {}
+        upload_options, proposal_upload_options = {}, {}
         if "max_upload_size" in signature(st.file_uploader).parameters:
             upload_options["max_upload_size"] = WORKBOOK_LIMIT_MB
+            proposal_upload_options["max_upload_size"] = PROPOSAL_LIMIT_MB
         uploaded = st.file_uploader(
             f"Synthetic Excel workbook ({WORKBOOK_LIMIT_MB} MB maximum)",
             type=["xlsx"],
             key="workbook_upload",
             **upload_options,
         )
-        ai_uploaded = st.file_uploader("Optional AI proposal JSON", type=["json"], key="proposal_upload")
+        ai_uploaded = st.file_uploader(
+            f"Optional AI proposal JSON ({PROPOSAL_LIMIT_MB} MB maximum)",
+            type=["json"],
+            key="proposal_upload",
+            **proposal_upload_options,
+        )
         st.caption("Leave the workbook upload empty to use the fictional sample.")
 
     if uploaded is not None and uploaded.size > WORKBOOK_LIMIT_MB * 1_000_000:
@@ -572,10 +560,10 @@ def main():
     preflight = cached["report"]
     render_preflight(preflight)
     render_document_evidence(ROOT, SCHEMA)
-    block = _validation_block(preflight)
-    if block:
+    policy = processing_policy(preflight)
+    if policy.validation_block:
         _clear_workbook_review()
-        st.warning(block)
+        st.warning(policy.validation_block)
         return
 
     if "validation" not in cached:
@@ -589,16 +577,16 @@ def main():
             return
         cached.update(extraction=extraction, schema=schema, validation=validation)
     extraction, schema, validation = cached["extraction"], cached["schema"], cached["validation"]
-    if preflight["export_compatibility"]["state"] != "NO_KNOWN_STRUCTURAL_RESTRICTION":
+    if policy.correction_block:
         _clear_workbook_review()
-        st.warning("Deterministic findings are available for review. Structural restrictions block correction approval and export.")
+        st.warning(f"Deterministic findings are available for review. {policy.correction_block}")
         st.subheader("Deterministic Validation")
         render_validation(validation, _scope_id(extraction.sha256, schema))
         return
 
     selection = load_proposals(
         extraction,
-        uploaded=ai_uploaded.getvalue() if ai_uploaded is not None else None,
+        uploaded=ai_uploaded,
         saved_response=SAVED_RESPONSE if uploaded is None else None,
         offline_fixture=OFFLINE_AI if uploaded is None else None,
     )
@@ -608,9 +596,13 @@ def main():
         filename,
         uploaded is not None,
         selection.source,
+        selection.warnings,
         ai_uploaded.name if ai_uploaded is not None else None,
         selection.batch.model_dump() if selection.batch is not None else None,
     )
+    if st.session_state.get(REVIEW_SCOPE_KEY) != review_scope:
+        _clear_workbook_review()
+        st.session_state[REVIEW_SCOPE_KEY] = review_scope
     overview_tab, validation_tab, review_tab, export_tab = st.tabs([
         "Workbook Overview",
         "Deterministic Validation",
